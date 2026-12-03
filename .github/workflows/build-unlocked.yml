@@ -134,7 +134,7 @@ jobs:
           # A dry run always rebuilds: the version it would build is already
           # published, and a run that skipped every leg would verify nothing.
           INPUT_FORCE: ${{ inputs.force == true || github.ref != 'refs/heads/main' }}
-        run: node tools/resolve-upstream.mjs
+        run: node client/recipe/tools/resolve-upstream.mjs
 
       - name: Check for Android signing secrets
         id: android
@@ -201,7 +201,7 @@ jobs:
           if [ "$MODE" = "nightly" ]; then
             args+=(--date "$DATE" --short-sha "$SHORT_SHA" --upstream-sha "$UPSTREAM_SHA")
           fi
-          node tools/release-notes.mjs "${args[@]}"
+          node client/recipe/tools/release-notes.mjs "${args[@]}"
 
       - name: Create or refresh the release
         # A dry run leaves the release alone — and this job still has to *run*:
@@ -1415,7 +1415,7 @@ jobs:
           # step output's empty string (secret absent) into a literal 'false'.
           HAS_ANDROID_KEY: ${{ needs.detect.outputs.android == 'true' }}
         run: |
-          node tools/check-release-assets.mjs \
+          node client/recipe/tools/check-release-assets.mjs \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
             --mode "$MODE" --version "$VERSION" --prefix "$PREFIX"
 
@@ -1452,19 +1452,19 @@ jobs:
           if [ "$MODE" = "nightly" ]; then
             # `nightly` is the key set the app's Nightly Builds channel looks up;
             # the manifest names are the ones that channel downloads.
-            node tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
+            node client/recipe/tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
               --base-url "$AUTO_BASE_URL" --channel nightly \
               --prefix "$PREFIX" --variant replace --out nightly.json
             if [ "$COEXIST" = "1" ]; then
-              node tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
+              node client/recipe/tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
                 --base-url "$AUTO_BASE_URL" --channel nightly \
                 --prefix "$PREFIX" --variant coexist --out nightly-coexist.json
             fi
           else
-            node tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
+            node client/recipe/tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
               --prefix "$PREFIX" --variant replace --out latest.json
             if [ "$COEXIST" = "1" ]; then
-              node tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
+              node client/recipe/tools/make-manifest.mjs --dir sigs --version "$MANIFEST_VERSION" \
                 --prefix "$PREFIX" --variant coexist --out latest-coexist.json
             fi
           fi
@@ -1512,7 +1512,7 @@ jobs:
           set -euo pipefail
           # GitHub keeps a sha256 for every uploaded asset and returns it from
           # the release API, so the checksums cost one call, not a ~2 GB download.
-          node tools/make-checksums.mjs --repo "$GITHUB_REPOSITORY" --tag "$TAG" --out SHA256SUMS
+          node client/recipe/tools/make-checksums.mjs --repo "$GITHUB_REPOSITORY" --tag "$TAG" --out SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber
 
       # Proves the artifacts came out of this workflow, in this repository, at
@@ -1684,7 +1684,7 @@ jobs:
           needs a rebuild: a change to the recipe, or an artifact that has to be
           produced again."
 
-          node tools/report-failure.mjs \
+          node client/recipe/tools/report-failure.mjs \
             --title "Build failure: ${TAG}" \
             --body "$body" \
             --label build-failure
