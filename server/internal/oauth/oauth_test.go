@@ -264,7 +264,7 @@ func TestRedirectWithTokenUsesFragment(t *testing.T) {
 	h := NewHandler(nil, nil, nil, "")
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/auth/oauth/github/callback", nil)
-	h.redirectWithToken(rec, req, "/library", "our.jwt.token", "user@example.com")
+	h.redirectWithToken(rec, req, "/library", "our.jwt.token", "our.refresh.token", "user@example.com")
 	loc := rec.Header().Get("Location")
 	// A fragment is not sent to servers and does not leak through Referer.
 	if !strings.HasPrefix(loc, "/library#access_token=our.jwt.token") {
@@ -283,9 +283,31 @@ func TestRedirectDefaultsToDeepLink(t *testing.T) {
 	h := NewHandler(nil, nil, nil, "")
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/auth/oauth/github/callback", nil)
-	h.redirectWithToken(rec, req, "", "tok", "")
+	h.redirectWithToken(rec, req, "", "tok", "refresh", "")
 	if got := rec.Header().Get("Location"); !strings.HasPrefix(got, "readest://auth/callback#access_token=tok") {
 		t.Fatalf("default redirect wrong: %s", got)
+	}
+}
+
+// TestRedirectCarriesRefreshToken: the client's callback handler establishes a
+// session only when the fragment holds BOTH tokens. Sending just the access token
+// let the browser finish the whole provider flow and still leave the app signed
+// out, which is exactly what happened before this was added.
+func TestRedirectCarriesRefreshToken(t *testing.T) {
+	h := NewHandler(nil, nil, nil, "")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/auth/oauth/github/callback", nil)
+	h.redirectWithToken(rec, req, "readest://auth-callback", "acc", "ref", "a@b.c")
+
+	got := rec.Header().Get("Location")
+	for _, want := range []string{
+		"access_token=acc",
+		"refresh_token=ref",
+		"email=a@b.c",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%q missing from redirect: %s", want, got)
+		}
 	}
 }
 

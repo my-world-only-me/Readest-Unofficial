@@ -224,8 +224,22 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}
+	// Both tokens are required by the client, not just the access token.
+	//
+	// handleAuthCallback (src/helpers/auth.ts) refuses to establish a session
+	// unless the callback carries an access_token AND a refresh_token: without the
+	// pair it falls through to supabase.auth.getSession(), which has nothing to
+	// return, and the sign-in lands on /auth/error. Minting only the access token
+	// here is what made the browser complete the whole provider flow and then
+	// leave the app signed out.
 	token, err := h.tokens.IssueToken(account.ID, account.Email)
 	if err != nil {
+		h.fail(w, http.StatusInternalServerError, "Could not complete sign-in.")
+		return
+	}
+	refreshToken, err := h.tokens.IssueRefreshToken(account.ID)
+	if err != nil {
+		slog.Error("oauth: refresh token", "provider", name, "error", err)
 		h.fail(w, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}
@@ -238,13 +252,14 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	//   - JSON (?format=json): for a client that drives the flow itself.
 	if strings.EqualFold(q.Get("format"), "json") {
 		writeJSON(w, map[string]interface{}{
-			"access_token": token,
-			"token_type":   "bearer",
-			"email":        account.Email,
+			"access_token":  token,
+			"refresh_token": refreshToken,
+			"token_type":    "bearer",
+			"email":         account.Email,
 		})
 		return
 	}
-	h.redirectWithToken(w, r, flow.RedirectTo, token, account.Email)
+	h.redirectWithToken(w, r, flow.RedirectTo, token, refreshToken, account.Email)
 }
 
 // resolveAccount maps a provider identity to a local account, creating either
@@ -361,9 +376,14 @@ func (h *Handler) allowed(cfg Config, identity Identity) bool {
 	return false
 }
 
-// redirectWithToken sends the browser back to the client with the token in the
-// fragment.
-func (h *Handler) redirectWithToken(w http.ResponseWriter, r *http.Request, redirectTo, token, email string) {
+// redirectWithToken sends the browser back to the client with the token pair in
+// the fragment.
+//
+// The refresh token travels too: the client's callback handler requires both
+// halves before it will establish a session (see the minting site above), so
+// sending only the access token completes the provider flow and still leaves the
+// app signed out.
+func (h *Handler) redirectWithToken(w http.ResponseWriter, r *http.Request, redirectTo, token, refreshToken, email string) {
 	target := redirectTo
 	if target == "" {
 		// No explicit target: land on the client's own auth callback, which is
@@ -378,6 +398,9 @@ func (h *Handler) redirectWithToken(w http.ResponseWriter, r *http.Request, redi
 	// it would mangle a JWT's dots only by accident. A JWT is URL-safe base64
 	// plus dots, so it needs no escaping at all.
 	final := target + sep + "access_token=" + token
+	if refreshToken != "" {
+		final += "&refresh_token=" + refreshToken
+	}
 	if email != "" {
 		final += "&email=" + urlEscape(email)
 	}
