@@ -85,12 +85,28 @@ Web 实际应用 5 个：
 NEXT_PUBLIC_APP_PLATFORM=web
 NEXT_PUBLIC_SELF_HOSTED=true
 SELF_HOSTED=true
-NEXT_PUBLIC_STORAGE_FIXED_QUOTA=53687091200
-NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=500000
 ```
 
 `NEXT_PUBLIC_*` 会在 `next build` 时内联进前端产物，改它们等于改了镜像内容，
 因此是构建参数而非运行时环境变量。运行时能改的只有 `SELF_HOSTED`。
+
+### 配额不要内联
+
+**不要传 `NEXT_PUBLIC_STORAGE_FIXED_QUOTA` / `NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA`。**
+
+配额只应来自服务端。两端的取数路径不同：
+
+| 平台 | `getRuntimeConfig()` | 配额来源 |
+|---|---|---|
+| 桌面 / 安卓 | 恒为 `undefined`（平台守卫） | JWT 的 `storage_usage_bytes` + 服务端 `QUOTA_BYTES` |
+| 网页 | 有值（来自 `runtime-config.js`） | 同左，**除非**配置里带了固定配额 |
+
+`access.ts` 里是 `fixedQuota || DEFAULT_STORAGE_QUOTA[plan]` —— 固定值一旦存在就
+盖掉真实配额。内联过 `53687091200` 的镜像，同一个账号在桌面端显示服务端的
+20 GB、在网页版显示 50 GB，超出真实配额后前端还以为有空间。
+
+曾经踩过：构建参数里写了这两个值，运行时再用环境变量清空**无效**（`NEXT_PUBLIC_*`
+已经内联成字面量），只能重新构建。
 
 ## 跨源
 

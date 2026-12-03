@@ -2,11 +2,15 @@ package auth
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"readestsync/internal/ratelimit"
@@ -432,10 +436,20 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		linked = append(linked, map[string]string{"provider": i.Provider, "email": i.Email})
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"user": map[string]string{
+		"user": map[string]interface{}{
 			"id":    u.ID,
 			"email": u.Email,
 			"plan":  u.Plan,
+			// The web client reads avatar_url / picture / full_name from here,
+			// the same places Supabase's user object puts them. Without it the
+			// profile page renders an empty avatar frame. Gravatar is derived
+			// from the address, so no extra storage or column is needed.
+			"user_metadata": map[string]string{
+				"email":      u.Email,
+				"full_name":  fullNameOf(u.Email),
+				"avatar_url": gravatarURL(u.Email, 256),
+				"picture":    gravatarURL(u.Email, 256),
+			},
 		},
 		"identities": linked,
 	})
@@ -540,4 +554,26 @@ func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("account deleted", "user_id", u.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// fullNameOf turns an address into a display name: the local part, which is what
+// the account was created from and the only thing this server knows about the
+// person. An empty result is fine — the client falls back to the email.
+func fullNameOf(email string) string {
+	if i := strings.IndexByte(email, '@'); i > 0 {
+		return email[:i]
+	}
+	return email
+}
+
+// gravatarURL builds an avatar address from the email hash.
+//
+// Gravatar is used instead of storing an upload: it needs no schema, no bucket
+// and no upload endpoint, and every account already has an address. d=404 means
+// "no avatar" rather than a generic silhouette, so the client's own placeholder
+// shows through and the picture matches what this person sees elsewhere.
+func gravatarURL(email string, size int) string {
+	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return "https://www.gravatar.com/avatar/" + hex.EncodeToString(sum[:]) +
+		"?s=" + strconv.Itoa(size) + "&d=404"
 }

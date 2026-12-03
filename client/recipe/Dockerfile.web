@@ -44,13 +44,17 @@ WORKDIR /app
 # 与上游一致的构建参数。这里的值决定 NEXT_PUBLIC_* 会不会被内联进前端产物，
 # 因此必须在 `next build` 之前以 ARG/ENV 形式存在 —— 写 .env.local 没用，
 # 上游 .dockerignore 把它排除了。
+#
+# 刻意不声明 STORAGE_FIXED_QUOTA / TRANSLATION_FIXED_QUOTA：配额只能来自服务端。
+# 桌面端的 getRuntimeConfig() 恒为 undefined（runtimeConfig.ts 的平台守卫），
+# 配额走 JWT 的 storage_usage_bytes 加服务端 QUOTA_BYTES；网页版能读到
+# runtime-config.js，一旦里面带了固定配额就会盖掉真实值，同一个账号在两端
+# 显示不同。留空让网页版走与桌面端相同的取数路径。
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_APP_PLATFORM=web
 ARG NEXT_PUBLIC_API_BASE_URL
 ARG NEXT_PUBLIC_OBJECT_STORAGE_TYPE
-ARG NEXT_PUBLIC_STORAGE_FIXED_QUOTA=53687091200
-ARG NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=500000
 ARG NEXT_PUBLIC_SELF_HOSTED=true
 ARG SELF_HOSTED=true
 
@@ -58,9 +62,7 @@ ARG SELF_HOSTED=true
 # 而 NEXT_PUBLIC_ 前缀的那些会在编译期内联到客户端。
 ENV NEXT_PUBLIC_APP_PLATFORM=$NEXT_PUBLIC_APP_PLATFORM \
     NEXT_PUBLIC_SELF_HOSTED=$NEXT_PUBLIC_SELF_HOSTED \
-    SELF_HOSTED=$SELF_HOSTED \
-    NEXT_PUBLIC_STORAGE_FIXED_QUOTA=$NEXT_PUBLIC_STORAGE_FIXED_QUOTA \
-    NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=$NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA
+    SELF_HOSTED=$SELF_HOSTED
 
 COPY --from=dependencies /app/node_modules /app/node_modules
 COPY --from=dependencies /app/apps/readest-app/node_modules /app/apps/readest-app/node_modules

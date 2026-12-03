@@ -107,12 +107,16 @@ jobs:
             ${{ env.IMAGE }}:sha-${{ needs.resolve.outputs.sha }}
           # 以下构建参数会内联进前端产物，改它们等于改了镜像内容，
           # 所以列在这里而不是留给运行时。
+          #
+          # 不传 STORAGE_FIXED_QUOTA / TRANSLATION_FIXED_QUOTA：那两个值一旦内联，
+          # 网页版的配额就是死的，与桌面端行为不一致。桌面端的 getRuntimeConfig()
+          # 恒为 undefined（平台守卫），配额走 JWT 里的 storage_usage_bytes 加服务端
+          # QUOTA_BYTES；网页版有 runtime-config.js，固定值会盖掉真实配额，于是
+          # 同一个账号在桌面端看到 20 GB、在网页版看到写死的那一个数。
           build-args: |
             NEXT_PUBLIC_APP_PLATFORM=web
             NEXT_PUBLIC_SELF_HOSTED=true
             SELF_HOSTED=true
-            NEXT_PUBLIC_STORAGE_FIXED_QUOTA=53687091200
-            NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=500000
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
 
