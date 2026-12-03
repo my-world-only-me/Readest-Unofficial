@@ -1,0 +1,70 @@
+# Readest 自建同步服务端 —— 生产部署用 compose
+#
+# 用法（在 AiCloud 上）：
+#   1. 把本文件和 .env 放到同一目录（如 /home/docker/data/readest-sync/）
+#   2. 编辑 .env，至少填 JWT_SECRET
+#   3. docker compose pull && docker compose up -d
+#
+# 镜像由 GitHub Actions 构建并推到 GHCR，这里只拉取，不在服务器上编译。
+#
+# 启用 MinIO（STORAGE_KIND=s3）时额外加 profile：
+#   docker compose --profile minio up -d
+# 并在 .env 里设置 S3_*（见 .env.example）。
+name: readest-sync-server
+
+services:
+  app:
+    image: ${READEST_SYNC_IMAGE:-ghcr.io/my-world-only-me/readest-sync-server:latest}
+    env_file:
+      - .env
+    ports:
+      # 只监听回环，由宿主机上的反向代理（Caddy/nginx）对外提供 HTTPS。
+      # 想直接暴露就改成 "8080:8080"。
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - appdata:/app/data
+    restart: unless-stopped
+    # 容器内是非 root（uid 10001）。健康检查用 busybox wget，向无需鉴权的
+    # GoTrue 兼容端点发一次请求——它同时也证明 Supabase 兼容层是活的。
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/auth/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 可选的对象存储后端。STORAGE_KIND=s3 时用 profile 启用：
+  #   docker compose --profile minio up -d
+  #
+  # S3_ENDPOINT 要填 「宿主机可达的 IP:端口」，不是 minio 服务名——除非 app 与
+  # minio 在同一个 compose 网络里，那种情况下用 "minio:9000"。
+  # S3_USE_PATH_STYLE 必须为 true：minio-go 只对 IP/localhost 端点自动走
+  # path-style，其他主机名的强制要求会被启动校验拒绝。
+  minio:
+    image: minio/minio:latest
+    profiles: ["minio"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-readest}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-readest-secret}
+    volumes:
+      - miniodata:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  appdata:
+  miniodata:

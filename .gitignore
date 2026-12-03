@@ -1,0 +1,38 @@
+# 签名材料：绝不入库
+*.key
+*.key.pub
+*.jks
+*.keystore
+android-key/
+PASSWORD.txt
+BASE64.txt
+
+# 服务端构建产物与运行时数据
+server/readest-sync
+server/readest-sync.exe
+server/data/
+server/*.db
+server/*.db-wal
+server/*.db-shm
+server/*.log
+server/.env
+
+# 交叉编译出的验证工具
+server/*_linux
+server/*.exe
+server/verify_*
+server/diag_*
+server/check_*
+server/bench*
+server/findobj*
+server/rangeprobe*
+server/inspect_*
+
+# 客户端构建的中间产物
+client/recipe/node_modules/
+client/recipe/.recipe/
+
+# 编辑器 / 系统
+.DS_Store
+*.swp
+.idea/

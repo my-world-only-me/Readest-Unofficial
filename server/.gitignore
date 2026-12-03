@@ -1,0 +1,17 @@
+data/
+*.db
+*.db-journal
+*.db-wal
+.env
+
+# 构建产物与运行时日志
+/readest-sync
+readest-sync.exe
+server.log
+server.err
+*.log
+
+# 签名密钥：私钥绝不入库。公钥可以公开，但和私钥同名成对出现，
+# 一起忽略免得下次误提交。
+*.key
+*.key.pub
