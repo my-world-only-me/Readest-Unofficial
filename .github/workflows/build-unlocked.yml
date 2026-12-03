@@ -1545,8 +1545,11 @@ jobs:
               -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
             echo "Created $TAG at $GITHUB_SHA"
           else
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
-              -f sha="$GITHUB_SHA" -F force=true > /dev/null
+            if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+              -f sha="$GITHUB_SHA" -F force=true; then
+              echo "::error::could not move $TAG from $current to $GITHUB_SHA"
+              exit 1
+            fi
             echo "Moved $TAG from $current to $GITHUB_SHA"
           fi
 
