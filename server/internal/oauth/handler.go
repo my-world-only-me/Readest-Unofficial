@@ -144,7 +144,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectTo := safeRedirect(r.URL.Query().Get("redirect"))
+	redirectTo := safeRedirect(r.URL.Query().Get("redirect"), h.publicBaseURL, requestOrigins(r)...)
 	state, challenge, err := h.states.Create(name, redirectTo, r.Header.Get("X-Device-Id"))
 	if err != nil {
 		h.fail(w, http.StatusInternalServerError, "Could not start sign-in.")
@@ -435,8 +435,19 @@ func (h *Handler) fail(w http.ResponseWriter, status int, message string) {
 		`</body></html>`))
 }
 
-// safeRedirect accepts only a same-origin path or a readest:// deep link.
-func safeRedirect(raw string) string {
+// safeRedirect accepts a same-origin path, a same-origin absolute URL, or a
+// readest:// deep link. Anything else is dropped (open-redirect guard).
+//
+// The absolute form matters for the web client: supabase-js hands over the full
+// callback URL (`https://host/auth/callback`), not a path. Dropping it left
+// redirectTo empty, and the empty case falls back to `readest://auth/callback`
+// — the desktop deep link — so a browser sign-in tried to launch the app
+// instead of returning to its own callback page.
+//
+// "Same origin" is decided against the origin the request arrived on and the
+// configured public base, never against the caller's own claim, so a foreign
+// host cannot be laundered through this branch.
+func safeRedirect(raw, publicBase string, origins ...string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
@@ -452,7 +463,60 @@ func safeRedirect(raw string) string {
 	if strings.HasPrefix(lower, "readest://") {
 		return raw
 	}
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ""
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	for _, candidate := range append([]string{publicBase}, origins...) {
+		if sameOrigin(u, candidate) {
+			return raw
+		}
+	}
 	return ""
+}
+
+// sameOrigin reports whether u is an absolute URL on the same scheme and host as
+// base. Ports are compared as part of Host, which is what makes this strict
+// enough to keep an open redirect closed.
+func sameOrigin(u *url.URL, base string) bool {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return false
+	}
+	b, err := url.Parse(base)
+	if err != nil || b.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, b.Scheme) && strings.EqualFold(u.Host, b.Host)
+}
+
+// requestOrigins lists the addresses this request could legitimately be
+// reached on. It trusts X-Forwarded-* only because the deployment terminates
+// TLS in front of this process (see the nginx vhost), and compares against the
+// Host actually served.
+func requestOrigins(r *http.Request) []string {
+	var out []string
+	if r == nil {
+		return out
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+		scheme = proto
+	}
+	if host := r.Host; host != "" {
+		out = append(out, scheme+"://"+host)
+	}
+	if host := r.Header.Get("X-Forwarded-Host"); host != "" {
+		out = append(out, scheme+"://"+host)
+	}
+	return out
 }
 
 // providerFromPath extracts the provider segment from

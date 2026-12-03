@@ -53,22 +53,52 @@ func TestStateStoreUnknownState(t *testing.T) {
 // TestSafeRedirect blocks the open-redirect shapes a crafted login link would
 // otherwise use to walk a user off-site with a fresh token.
 func TestSafeRedirect(t *testing.T) {
+	base := "https://read.example.com"
+	origins := []string{"https://read.example.com"}
+
 	rejected := []string{
 		"https://evil.example/steal",
 		"//evil.example/steal",
 		"javascript:alert(1)",
 		"",
+		// Same host, different scheme: the token would travel in cleartext.
+		"http://read.example.com/auth/callback",
+		// Same host, different port: a different origin by definition.
+		"https://read.example.com:8443/auth/callback",
+		// Look-alike host.
+		"https://read.example.com.evil.example/auth/callback",
 	}
 	for _, raw := range rejected {
-		if got := safeRedirect(raw); got != "" {
+		if got := safeRedirect(raw, base, origins...); got != "" {
 			t.Fatalf("safeRedirect(%q) = %q, want empty", raw, got)
 		}
 	}
 	accepted := []string{"/library", "/", "readest://auth/callback", "readest://share/abc"}
 	for _, raw := range accepted {
-		if got := safeRedirect(raw); got != raw {
+		if got := safeRedirect(raw, base, origins...); got != raw {
 			t.Fatalf("safeRedirect(%q) = %q, want it preserved", raw, got)
 		}
+	}
+}
+
+// TestSafeRedirectAcceptsSameOriginAbsolute covers the web client's shape:
+// supabase-js sends the full callback URL, not a path. Dropping it made the
+// server fall back to the desktop deep link and launch the app in a browser.
+func TestSafeRedirectAcceptsSameOriginAbsolute(t *testing.T) {
+	base := "https://read.example.com"
+	raw := "https://read.example.com/auth/callback"
+	if got := safeRedirect(raw, base, "https://read.example.com"); got != raw {
+		t.Fatalf("safeRedirect(%q) = %q, want it preserved", raw, got)
+	}
+
+	// The origin may also come from the request rather than PUBLIC_BASE_URL.
+	if got := safeRedirect(raw, "", "https://read.example.com"); got != raw {
+		t.Fatalf("origin from request: safeRedirect(%q) = %q, want preserved", raw, got)
+	}
+
+	// With no usable origin at all, an absolute URL must stay rejected.
+	if got := safeRedirect(raw, "", nil...); got != "" {
+		t.Fatalf("no origin: safeRedirect(%q) = %q, want empty", raw, got)
 	}
 }
 
