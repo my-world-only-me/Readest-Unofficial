@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-CN.md)
 
-An automatically built **unlocked** build of [Readest](https://github.com/readest/readest), with the premium client gates removed, published to this repository's [Releases](https://github.com/hirofumo/readest-unlocked/releases).
+An automatically built **unlocked** build of [Readest](https://github.com/readest/readest), with the premium client gates removed, published to this repository's [Releases](https://github.com/my-world-only-me/Readest-Unofficial/releases).
 
 This repository is a build recipe, not a source tree and not a fork. It contains no upstream code: every release is built from an exact upstream tag plus the patch scripts in `tools/`, and the complete diff against that tag ships with the release as `unlock.patch` — so what changed is always readable, and never taken on trust.
 
@@ -28,9 +28,11 @@ Upstream already supports self-hosted servers but does not expose a configuratio
 
 ### Sign-in methods from the server
 
-Upstream's login screen renders four fixed provider buttons (Google, Apple, GitHub, Discord). On a self-hosted deployment those are usually not the providers the operator configured: clicking one lands on a 404, and the one that works is never shown.
+Upstream's login screen renders four fixed provider buttons (Google, Apple, GitHub, Discord), and a build cannot change that list.
 
-While a self-hosted server is connected, this build asks it which methods exist — `GET /api/auth/config` returns a `channels` array — and renders exactly those. Brand icons are kept for the providers the app knows; a self-hosted OIDC issuer gets a generic key icon. If the server does not answer with a channel list (an older build, or a failed probe), the original four buttons come back untouched.
+This build does not touch them. The equivalent problem is solved on the server instead: `GET /auth/v1/authorize?provider=X` — the endpoint supabase-js navigates to — falls back to the configured generic OIDC provider for any provider the deployment has not configured. Pressing any of the four buttons therefore reaches the operator's own identity provider, and a provider that *is* configured keeps its own flow.
+
+That keeps `AuthPanel.tsx` as upstream's file, which is one less thing to re-verify against each upstream release. See [server/README.md](../../server/README.md) for the provider configuration.
 
 ### Not unlocked
 
@@ -137,7 +139,7 @@ Two independent things can be checked, and they answer different questions.
 `shasum` format, so standard tooling reads it:
 
 ```bash
-gh release download v0.12.16 --repo hirofumo/readest-unlocked --pattern SHA256SUMS
+gh release download v0.12.16 --repo my-world-only-me/Readest-Unofficial --pattern SHA256SUMS
 # download the one artifact you care about, then:
 sha256sum -c SHA256SUMS --ignore-missing      # or: shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
@@ -147,7 +149,7 @@ attestations, signed by GitHub with a short-lived certificate tied to the
 workflow run that produced the artifacts:
 
 ```bash
-gh attestation verify Readest-0.12.16-windows-x64-setup.exe --repo hirofumo/readest-unlocked
+gh attestation verify Readest-0.12.16-windows-x64-setup.exe --repo my-world-only-me/Readest-Unofficial
 ```
 
 Any asset works the same way, the Android APKs and the iOS IPA included; Nightly Build assets work too — use `NightlyBuild` as the tag and the file name with the date and SHA in it. The

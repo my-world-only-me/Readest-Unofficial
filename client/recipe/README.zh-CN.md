@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-本仓库自动构建 [Readest](https://github.com/readest/readest) 的**解锁版**：去掉客户端的付费限制，产物发布在本仓库的 [Releases](https://github.com/hirofumo/readest-unlocked/releases)。
+本仓库自动构建 [Readest](https://github.com/readest/readest) 的**解锁版**：去掉客户端的付费限制，产物发布在本仓库的 [Releases](https://github.com/my-world-only-me/Readest-Unofficial/releases)。
 
 本仓库只放构建脚本，既不含上游源码，也不是 fork。每个版本都是取一个确切的上游 tag，套上 `tools/` 里的补丁脚本构建出来的；相对该 tag 的完整 diff 会作为 `unlock.patch` 随 release 一起发布。改了什么始终看得见，不需要凭信任。
 
@@ -26,11 +26,13 @@
 
 上游本来就有自托管服务器的能力，只是没在客户端开放配置入口；本构建补了一个「自托管」入口（**自定义 → 自托管**），可以把应用指向自己的 Readest 服务器。这一项是新增的入口，不在上面那个客户端付费判定之内。
 
-### 登录方式由服务端下发
+### 登录方式由服务端决定
 
-上游登录页画的是四个写死的 provider 按钮（Google、Apple、GitHub、Discord）。自托管部署上这些通常不是运营者配置的方式：点下去是 404，真正能用的那个反而不显示。
+上游登录页画的是四个写死的 provider 按钮（Google、Apple、GitHub、Discord），构建改不了这个列表。
 
-连接自托管服务器时，本构建会先问服务端支持哪些方式——`GET /api/auth/config` 返回 `channels` 数组——然后只渲染这些。应用认识的 provider 保留品牌图标，自建 OIDC 用通用钥匙图标。如果服务端没有返回通道列表（旧版本，或探测失败），原来的四个按钮原样回来。
+本构建不动它们。同一个问题改在服务端解决：supabase-js 会跳转到的 `GET /auth/v1/authorize?provider=X`，对部署未配置的 provider 降级到已配置的通用 OIDC。所以四个按钮随便点哪个都能到运营者自己的身份提供方；真正配置了的 provider 仍走它自己的流程。
+
+这样 `AuthPanel.tsx` 保持上游原样，每次跟进上游版本时少一处要重新验证。provider 的配置见 [server/README.md](../../server/README.md)。
 
 ### 未解锁
 
@@ -138,7 +140,7 @@ Readest-2026.10.18-767f834-android-coexist-arm64-v8a.apk
 **文件完整送达。** 每个 release 都会发布 `SHA256SUMS`，格式就是 `shasum` 的输出，标准工具可以直接读：
 
 ```bash
-gh release download v0.12.16 --repo hirofumo/readest-unlocked --pattern SHA256SUMS
+gh release download v0.12.16 --repo my-world-only-me/Readest-Unofficial --pattern SHA256SUMS
 # 再下载你要的那一个产物，然后：
 sha256sum -c SHA256SUMS --ignore-missing      # 或：shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
@@ -146,7 +148,7 @@ sha256sum -c SHA256SUMS --ignore-missing      # 或：shasum -a 256 -c SHA256SUM
 **文件确实是在这里构建的。** 每个 release 还带有构建来源 attestation——GitHub 用绑定到本次 workflow 运行的短期证书为它签名：
 
 ```bash
-gh attestation verify Readest-0.12.16-windows-x64-setup.exe --repo hirofumo/readest-unlocked
+gh attestation verify Readest-0.12.16-windows-x64-setup.exe --repo my-world-only-me/Readest-Unofficial
 ```
 
 任何产物都能这样验，Android 的 APK 与 iOS 的 IPA 也一样；Nightly Build 的资产同样适用，把 `v0.12.16` 换成 `NightlyBuild`，文件名换成带日期和 SHA 的那一份。只有文件确实出自本仓库的某次 workflow 运行，这条命令才会通过，并告诉你它来自哪个 commit、哪一次运行。它**不**保证代码本身无害——要判断那一点，得去读补丁：每个 release 还附带 `unlock.patch`（相对上游 commit 的完整 diff）与 `BUILD.md`（写明上游 commit、本仓库的 commit、构建期变量，以及如何校验下载）。
