@@ -1,0 +1,63 @@
+# 用于 Web 镜像构建的 .dockerignore。
+#
+# 与上游那份的区别只有一处：不排除 .recipe/，因为补丁脚本放在那里，
+# 构建阶段要调用它。其余规则保持一致，避免把无关文件塞进构建上下文。
+#
+# CI 会把这份文件复制成源码树根目录的 .dockerignore
+# （见 .github/workflows/build-web-image.yml 的 Stage 步骤）。
+
+# 依赖
+node_modules
+**/node_modules
+
+# Rust 产物
+target
+**/target
+
+# Git
+.git
+.gitignore
+
+# 构建输出
+.next
+**/.next
+.open-next
+**/.open-next
+out
+**/out
+.vercel
+**/.vercel
+
+# 本地 env 文件。
+# 注意：镜像用的环境变量走 build-args，不靠这些文件。
+docker/.env
+.env*.local
+**/.env*.local
+
+# 凭据与工具状态
+*.pem
+certs
+**/certs
+.claude/settings.local.json
+**/.claude/settings.local.json
+.claude/worktrees
+**/.claude/worktrees
+.gstack
+**/.gstack
+.playwright-mcp
+**/.playwright-mcp
+
+# IDE
+.idea
+.vscode
+*.swp
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+npm-debug.log*
+
+# 不要排除：.recipe/ —— 补丁脚本在构建时要用

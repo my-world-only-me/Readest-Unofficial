@@ -1,0 +1,100 @@
+# syntax=docker/dockerfile:1
+#
+# Web 版 Readest —— 打上本项目补丁的镜像
+#
+# 与上游 Dockerfile 的关系：这个文件基本是它的副本，只在 build 阶段多了一步
+# 「应用补丁」。之所以复制而不是 FROM 它，是因为上游没有可复用的中间阶段，
+# 而且它的 ARG 列表、缓存挂载和非 root 收尾都值得原样保留 —— 自己重写做不到
+# 这些细节。
+#
+# 上游 Dockerfile 若改动，这里需要手工同步。要留意的三处：
+#   - node 基础镜像的 digest
+#   - pnpm 版本（corepack prepare 那行）
+#   - build 阶段的 ARG 列表
+#
+# 构建（在补丁仓库根目录执行，需先把上游源码放到 context 里）：
+#   docker build -f client/recipe/Dockerfile.web -t readest-web .
+#
+# 更常见的用法是 CI：.github/workflows/build-web-image.yml 会自动 clone 上游、
+# 应用补丁、再调这里。
+
+FROM docker.io/library/node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS dependencies
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable
+RUN corepack prepare pnpm@11.1.1 --activate
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/readest-app/package.json ./apps/readest-app/
+COPY patches/ ./patches/
+COPY packages/ ./packages/
+RUN --mount=type=cache,id=pnpm,sharing=locked,target=/pnpm/store pnpm install --frozen-lockfile
+RUN test -f packages/foliate-js/vendor/pdfjs/annotation_layer_builder.css \
+    && test -d packages/simplecc-wasm/dist/web \
+    || { printf '\nERROR: Required git submodules are not initialized in the source directory.\nEnsure submodules are initialized before running docker build.\nRun: git submodule update --init packages/foliate-js packages/simplecc-wasm\n\n'; exit 1; }
+RUN pnpm --filter @readest/readest-app setup-vendors
+
+FROM docker.io/library/node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS build
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable
+RUN corepack prepare pnpm@11.1.1 --activate
+WORKDIR /app
+
+# 与上游一致的构建参数。这里的值决定 NEXT_PUBLIC_* 会不会被内联进前端产物，
+# 因此必须在 `next build` 之前以 ARG/ENV 形式存在 —— 写 .env.local 没用，
+# 上游 .dockerignore 把它排除了。
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ARG NEXT_PUBLIC_APP_PLATFORM=web
+ARG NEXT_PUBLIC_API_BASE_URL
+ARG NEXT_PUBLIC_OBJECT_STORAGE_TYPE
+ARG NEXT_PUBLIC_STORAGE_FIXED_QUOTA=53687091200
+ARG NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=500000
+ARG NEXT_PUBLIC_SELF_HOSTED=true
+ARG SELF_HOSTED=true
+
+# 自托管相关开关同时导出为 ENV：next.config.mjs 和服务端代码读 process.env，
+# 而 NEXT_PUBLIC_ 前缀的那些会在编译期内联到客户端。
+ENV NEXT_PUBLIC_APP_PLATFORM=$NEXT_PUBLIC_APP_PLATFORM \
+    NEXT_PUBLIC_SELF_HOSTED=$NEXT_PUBLIC_SELF_HOSTED \
+    SELF_HOSTED=$SELF_HOSTED \
+    NEXT_PUBLIC_STORAGE_FIXED_QUOTA=$NEXT_PUBLIC_STORAGE_FIXED_QUOTA \
+    NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=$NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA
+
+COPY --from=dependencies /app/node_modules /app/node_modules
+COPY --from=dependencies /app/apps/readest-app/node_modules /app/apps/readest-app/node_modules
+COPY --from=dependencies /app/apps/readest-app/public/vendor /app/apps/readest-app/public/vendor
+COPY --from=dependencies /app/packages/foliate-js/node_modules /app/packages/foliate-js/node_modules
+COPY . .
+
+# ── 与上游的唯一差异：构建前打补丁 ────────────────────────────────────────────
+# 补丁脚本由 CI 放进 context 的 .recipe/ 下（见 .dockerignore，它不被排除）。
+# 只用 unlock-web.mjs：桌面版那五个 Tauri/iOS/Android 补丁在这里没有意义。
+RUN test -f .recipe/tools/unlock-web.mjs \
+    || { printf '\nERROR: .recipe/tools/unlock-web.mjs is missing.\nCopy client/recipe into .recipe/ before docker build.\n\n'; exit 1; }
+RUN node .recipe/tools/unlock-web.mjs --root /app
+
+WORKDIR /app/apps/readest-app
+# standalone 输出只在本镜像里开启；next.config.mjs 用 BUILD_STANDALONE 控制，
+# 其他 web 构建（Cloudflare/OpenNext、本地 dev-web）保持默认输出。
+ENV BUILD_STANDALONE=true
+# @serwist/next 只在 webpack 构建下产出 service worker（public/sw.js），
+# 所以切到 webpack；它吃默认堆会 OOM，给到 8 GB。
+RUN pnpm patch-build-webpack && NODE_OPTIONS=--max-old-space-size=8192 pnpm build-web
+
+FROM docker.io/library/node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS production-stage
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOSTNAME=0.0.0.0
+# 自托管产物：付费功能默认放开，由部署方的 compose 或构建参数覆盖。
+ENV SELF_HOSTED=true
+WORKDIR /app
+# monorepo 根为基准的 standalone 树：server.js + 已 trace 的 node_modules
+COPY --from=build --chown=node:node /app/apps/readest-app/.next/standalone ./
+# static 与 public 不在 standalone trace 里，要单独放到 server.js 的相对位置
+COPY --from=build --chown=node:node /app/apps/readest-app/.next/static ./apps/readest-app/.next/static
+COPY --from=build --chown=node:node /app/apps/readest-app/public ./apps/readest-app/public
+USER node
+EXPOSE 3000
+ENTRYPOINT ["node", "apps/readest-app/server.js"]

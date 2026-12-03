@@ -1,0 +1,132 @@
+name: Build web image
+
+# 构建带本项目补丁的 Web 版镜像，推到 GHCR。
+#
+# 流程：clone 上游 tag → 把 client/recipe 放进 .recipe/ → docker build。
+# 之所以让 CI 做前三步而不是让 Dockerfile 自己 clone：上游 Dockerfile 的构建
+# 上下文就是源码树，把 clone 塞进 Dockerfile 会让依赖层的缓存全部失效。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Upstream ref (tag / branch / sha). Empty = latest release.'
+        required: false
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - 'client/recipe/Dockerfile.web'
+      - 'client/recipe/tools/unlock-web.mjs'
+      - '.github/workflows/build-web-image.yml'
+
+concurrency:
+  group: build-web-image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/readest-unofficial-web
+  UPSTREAM: readest/readest
+
+jobs:
+  resolve:
+    name: Resolve upstream ref
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          ref="${INPUT_REF:-}"
+          if [ -z "$ref" ]; then
+            ref=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name')
+            echo "latest release: $ref"
+          fi
+          # 解析成具体 commit，保证每次构建可复现
+          sha=$(gh api "repos/$UPSTREAM/commits/$ref" --jq '.sha')
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "resolved $ref -> $sha"
+
+  build:
+    name: Build image
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: recipe
+          persist-credentials: false
+
+      - name: Check out upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: src
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Stage the recipe inside the build context
+        run: |
+          set -euo pipefail
+          # Dockerfile.web 期望 .recipe/ 与源码同级
+          cp -r recipe/client/recipe src/.recipe
+          cp recipe/.dockerignore.web src/.dockerignore
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          file: src/.recipe/Dockerfile.web
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ needs.resolve.outputs.ref }}
+            ${{ env.IMAGE }}:sha-${{ needs.resolve.outputs.sha }}
+          # 以下构建参数会内联进前端产物，改它们等于改了镜像内容，
+          # 所以列在这里而不是留给运行时。
+          build-args: |
+            NEXT_PUBLIC_APP_PLATFORM=web
+            NEXT_PUBLIC_SELF_HOSTED=true
+            SELF_HOSTED=true
+            NEXT_PUBLIC_STORAGE_FIXED_QUOTA=53687091200
+            NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA=500000
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Summary
+        run: |
+          {
+            echo "### Web image"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| upstream | \`${{ env.UPSTREAM }}@${{ needs.resolve.outputs.ref }}\` |"
+            echo "| commit | \`${{ needs.resolve.outputs.sha }}\` |"
+            echo "| image | \`${{ env.IMAGE }}:latest\` |"
+            echo ""
+            echo "补丁：付费闸门交给自托管服务器、Settings 里的自托管入口、文案。"
+            echo "跳过了 Tauri / iOS / Android 专属的五个补丁。"
+          } >> "$GITHUB_STEP_SUMMARY"
