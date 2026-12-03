@@ -15,6 +15,20 @@ import (
 // rather than replay a stale state.
 const stateTTL = 10 * time.Minute
 
+// replayWindow is how long a completed flow stays answerable.
+//
+// A browser that reaches the callback and is then handed a custom-scheme redirect
+// it cannot load (readest://…) may re-request the callback URL. Android browsers
+// do exactly that: the same code and state arrive twice within the same second,
+// the first 302 spends the flow, and the second — the one whose page the user
+// actually looks at — would otherwise read "This sign-in link has expired" even
+// though the token pair was already minted and delivered.
+//
+// Within this window a replay gets the SAME answer, so whichever request the
+// browser ends up showing succeeds. It is deliberately short: it exists to absorb
+// that retry, not to make state reusable.
+const replayWindow = 2 * time.Minute
+
 // maxPendingFlows bounds memory: a flow is one small struct, and 4096
 // simultaneous half-finished logins is already far beyond a self-hosted
 // deployment's needs.
@@ -45,11 +59,26 @@ type pendingFlow struct {
 type StateStore struct {
 	mu    sync.Mutex
 	flows map[string]pendingFlow
+	// results remembers what a finished flow answered, so a browser retrying the
+	// callback gets the same redirect instead of an expiry page. See replayWindow.
+	results map[string]flowResult
+}
+
+// flowResult is the answer a completed flow already gave.
+type flowResult struct {
+	Token      string
+	Refresh    string
+	Email      string
+	RedirectTo string
+	At         time.Time
 }
 
 // NewStateStore builds an empty store.
 func NewStateStore() *StateStore {
-	return &StateStore{flows: make(map[string]pendingFlow)}
+	return &StateStore{
+		flows:   make(map[string]pendingFlow),
+		results: make(map[string]flowResult),
+	}
 }
 
 // Create registers a new flow and returns its opaque state token plus the PKCE
@@ -100,15 +129,51 @@ func (s *StateStore) Consume(state string) (pendingFlow, error) {
 
 // evictLocked drops expired flows. Called with the lock held.
 func (s *StateStore) evictLocked() {
+	cutoff := time.Now().Add(-replayWindow)
+	for k, r := range s.results {
+		if r.At.Before(cutoff) {
+			delete(s.results, k)
+		}
+	}
 	if len(s.flows) < maxPendingFlows {
 		return
 	}
-	cutoff := time.Now().Add(-stateTTL)
+	flowCutoff := time.Now().Add(-stateTTL)
 	for k, f := range s.flows {
-		if f.CreatedAt.Before(cutoff) {
+		if f.CreatedAt.Before(flowCutoff) {
 			delete(s.flows, k)
 		}
 	}
+}
+
+// Remember records what a completed flow answered, so the same callback URL can
+// be answered again within replayWindow.
+func (s *StateStore) Remember(state, token, refresh, email, redirectTo string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.evictLocked()
+	s.results[state] = flowResult{Token: token, Refresh: refresh, Email: email, RedirectTo: redirectTo, At: time.Now()}
+}
+
+// Recall returns the answer a completed flow already gave, if it is still inside
+// replayWindow.
+//
+// This is what makes an Android browser's retry work: the browser re-requests the
+// callback after being handed a readest:// redirect it cannot load, and by then
+// the state is spent. Answering with the same token pair turns that retry from an
+// error page into the sign-in the user was waiting for.
+func (s *StateStore) Recall(state string) (flowResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.results[state]
+	if !ok {
+		return flowResult{}, false
+	}
+	if time.Since(r.At) > replayWindow {
+		delete(s.results, state)
+		return flowResult{}, false
+	}
+	return r, true
 }
 
 // randomToken returns n bytes of CSPRNG output, URL-safe and unpadded.

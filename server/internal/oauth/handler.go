@@ -187,6 +187,16 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, err := h.states.Consume(state)
 	if err != nil {
+		// Not necessarily a stale link: an Android browser that cannot load the
+		// readest:// redirect re-requests this exact URL, and the first request
+		// already spent the state. If it finished moments ago, answer with the
+		// same token pair rather than showing the user an expiry page for a
+		// sign-in that actually succeeded.
+		if prev, ok := h.states.Recall(state); ok {
+			slog.Info("oauth: replaying a completed callback", "provider", name, "client_ip", r.RemoteAddr)
+			h.redirectWithToken(w, r, prev.RedirectTo, prev.Token, prev.Refresh, prev.Email)
+			return
+		}
 		h.fail(w, http.StatusBadRequest, "This sign-in link has expired. Please try again.")
 		return
 	}
@@ -243,6 +253,10 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusInternalServerError, "Could not complete sign-in.")
 		return
 	}
+
+	// Record the answer before redirecting: the browser may re-request this same
+	// URL a moment later, and by then the state is spent.
+	h.states.Remember(state, token, refreshToken, account.Email, flow.RedirectTo)
 
 	// Deliver the token to the client. Two shapes are supported:
 	//
