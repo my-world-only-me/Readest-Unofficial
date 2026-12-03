@@ -14,7 +14,7 @@ name: readest-sync-server
 
 services:
   app:
-    image: ${READEST_SYNC_IMAGE:-ghcr.io/my-world-only-me/readest-sync-server:latest}
+    image: ${READEST_SYNC_IMAGE:-ghcr.io/my-world-only-me/readest-unofficial-server:latest}
     env_file:
       - .env
     ports:
