@@ -55,7 +55,7 @@ AGPL-3.0 对本项目的三处具体含义：
 |---|---|
 | [`server/`](server/) | Go 同步服务端。单二进制，SQLite 或 PostgreSQL，本地磁盘或 S3。部署见 [server/README.md](server/README.md) |
 | [`client/recipe/`](client/recipe/) | 客户端构建补丁。构建见 [client/recipe/README.md](client/recipe/README.md) |
-| [`web/`](web/) | Web 版预留位置 |
+| [`web/`](web/) | Web 版镜像。构建见 [web/README.md](web/README.md) |
 
 ## 发布配置
 
