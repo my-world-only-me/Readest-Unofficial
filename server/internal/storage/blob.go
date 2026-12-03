@@ -262,6 +262,22 @@ func (h *StorageHandler) BlobGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "", http.StatusForbidden)
 		return
 	}
+
+	// With a CDN configured, hand the transfer off after authorising it.
+	//
+	// The signature above is what decides access — it is checked here, before the
+	// redirect, so the bucket stays private and the CDN needs no per-request
+	// grant. Range requests are redirected too: the CDN honours Range itself and
+	// sends the remainder, which is what makes the PDF/epub readers' seek work
+	// without this process touching the bytes.
+	//
+	// 302 rather than 301: the target contains per-request state, and a cached
+	// permanent redirect would keep serving one user's path to another.
+	if cdn := h.cdnURL(key); cdn != "" {
+		http.Redirect(w, r, cdn, http.StatusFound)
+		return
+	}
+
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	// A browser given a bare octet-stream on an .epub tries to render it inline

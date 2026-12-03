@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,10 @@ type StorageHandler struct {
 	// fingerprints records each uploaded book's content digest so the same bytes
 	// are not stored twice under different book hashes. Nil disables the check.
 	fingerprints store.BookFingerprintStore
+	// cdnOrigin, when set, makes blob GETs redirect there instead of streaming
+	// through this process. cdnPrefix is the S3 object prefix the CDN path needs.
+	cdnOrigin string
+	cdnPrefix string
 
 	usageMu    sync.Mutex
 	usageCache map[string]usageEntry
@@ -64,6 +69,35 @@ func NewStorageHandler(ms store.MetadataStore, fs store.FileStore, quotaBytes in
 // AttachFingerprintStore enables content-based duplicate detection for uploads.
 func (h *StorageHandler) AttachFingerprintStore(s store.BookFingerprintStore) {
 	h.fingerprints = s
+}
+
+// AttachCDNOrigin makes blob GETs redirect to a CDN that serves the same objects.
+//
+// `origin` is the CDN base (e.g. https://kodo.example.com) and `prefix` is the
+// S3 object prefix, which the CDN path must include to address the same object.
+// The signature check still happens here — this only moves the byte transfer
+// off this process. An empty origin keeps the old stream-through behaviour.
+func (h *StorageHandler) AttachCDNOrigin(origin, prefix string) {
+	h.cdnOrigin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	h.cdnPrefix = strings.TrimPrefix(strings.TrimSpace(prefix), "/")
+	if h.cdnPrefix != "" && !strings.HasSuffix(h.cdnPrefix, "/") {
+		h.cdnPrefix += "/"
+	}
+}
+
+// cdnURL returns the CDN address for a key, or "" when no CDN is configured.
+func (h *StorageHandler) cdnURL(key string) string {
+	if h.cdnOrigin == "" {
+		return ""
+	}
+	// Path segments must be escaped per segment: a book key contains a title with
+	// spaces and CJK characters, and escaping the whole thing would also escape
+	// the slashes that make up the object path.
+	segs := strings.Split(h.cdnPrefix+key, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return h.cdnOrigin + "/" + strings.Join(segs, "/")
 }
 
 // logf is a thin wrapper so fingerprint.go does not import log directly.

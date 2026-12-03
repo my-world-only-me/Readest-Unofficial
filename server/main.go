@@ -293,6 +293,16 @@ func main() {
 		storageH.AttachFingerprintStore(fs2)
 	}
 
+	// A CDN in front of the bucket takes the byte transfer off this process:
+	// signature checks stay here, the body comes from the CDN. Configured only
+	// when S3 storage is actually in use — with local disk there is nothing to
+	// point a CDN at.
+	if cfg.S3PublicBase != "" && cfg.StorageKind == "s3" {
+		storageH.AttachCDNOrigin(cfg.S3PublicBase, cfg.S3Prefix)
+		slog.Info("storage: blob downloads redirect to a CDN",
+			"cdn", cfg.S3PublicBase, "prefix", cfg.S3Prefix)
+	}
+
 	// OAuth2 client. Built from the per-provider env; a deployment that
 	// configures none keeps the password flow only.
 	oauthConfigs := make(map[string]oauth.Config, len(cfg.OAuth))

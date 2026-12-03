@@ -36,6 +36,19 @@ type Config struct {
 	// provider-issued bucket is usually shared, so Readest's tree should not sit
 	// at the root. Empty keeps the old root-level layout.
 	S3Prefix string
+	// S3PublicBase is the CDN origin that serves the same objects, e.g.
+	// https://kodo.example.com. When set, GET /api/storage/blob/<key> verifies
+	// the caller's signature exactly as before and then answers 302 to
+	// <S3PublicBase>/<S3Prefix><key>, so the bytes travel from the CDN instead of
+	// through this process.
+	//
+	// The bucket stays private: the signature is checked here, and the CDN is
+	// expected to reach the origin with credentials of its own (Qiniu's
+	// 回源鉴权, or an equivalent). Nothing is made public by this setting — it
+	// only moves the transfer.
+	//
+	// Empty keeps the old behaviour: every byte streams through this server.
+	S3PublicBase string
 	// S3CacheDir spools objects locally so ranged reads do not re-transfer them
 	// from a provider that ignores Range (CSTCloud does). Empty disables it.
 	S3CacheDir string
@@ -146,6 +159,7 @@ func LoadConfig() Config {
 		S3Secure:              get("S3_SECURE", "true") == "true",
 		S3UserAgent:           get("S3_USER_AGENT", ""),
 		S3Prefix:              get("S3_PREFIX", ""),
+		S3PublicBase:          get("S3_PUBLIC_BASE", ""),
 		S3CacheDir:            get("S3_CACHE_DIR", "/app/data/s3cache"),
 		S3CacheBytes:          getInt64("S3_CACHE_BYTES", 2<<30),
 		QuotaBytes:            getInt64("QUOTA_BYTES", 1<<60),
