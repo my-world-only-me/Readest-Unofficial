@@ -445,6 +445,7 @@ const PANEL_SUB_PAGE = `  if (showSelfHosted) {
 
 // Sentinels mark work this script has already done, so a re-run is a no-op.
 const SENTINEL_TELEMETRY = '// [readest-unlocked] self-hosted: no telemetry';
+const SENTINEL_COVER_URL = '// [readest-unlocked] cover url from the server';
 const SENTINEL_COVER_MISSING = '// [readest-unlocked] no cover, no request';
 const SENTINEL_COVER = '// [readest-unlocked] remote cover fallback';
 
@@ -1257,6 +1258,53 @@ function patchCoverMissingUrl(root) {
   log('bookService.ts: missing covers no longer 404');
 }
 
+/**
+ * 让 getURL 也返回服务端地址。
+ *
+ * 上面两处覆盖的是 getBlobURL 和 getCoverImageBlobUrl。阅读器里还有一条封面
+ * 请求走的是 fs.getURL，而 WebAppService.getURL 在 path 不是 http(s) 时会把
+ * 路径字符串本身包成 Blob —— 拿到一个"内容是路径文本"的 blob URL，图片画不
+ * 出来，浏览器还可能按路径去请求同源地址，于是 /Readest/Books/<hash>/cover.png
+ * 落到前端路由上 404。
+ *
+ * 网页版的文件本来就在服务端，直接给存储接口的地址。
+ */
+function patchCoverUrlFromServer(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'src', 'services', 'webAppService.ts');
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_COVER_URL)) {
+    log('webAppService.ts: getURL fallback already present');
+    return;
+  }
+
+  const anchor = `  getURL(path: string) {
+    if (isValidURL(path)) {
+      return path;
+    } else {
+      return URL.createObjectURL(new Blob([path]));
+    }
+  },`;
+  if (!original.includes(anchor)) {
+    warn('webAppService.ts: getURL anchor not found; reader covers may still 404');
+    return;
+  }
+
+  const replacement = `  getURL(path: string) {
+    // ${SENTINEL_COVER_URL}
+    // Wrapping a bare path in a Blob used to yield a "blob URL whose content is
+    // the path text" — a broken image. On web the file is not local; it lives on
+    // the server, so answer with the storage URL.
+    if (isValidURL(path)) return path;
+    if (path.startsWith('blob:') || path.startsWith('data:')) return path;
+    const base = getAPIBaseUrl();
+    return base + '/storage/blob/' + path.replace(/^\\/+/, '');
+  },`;
+
+  writeText(file, original.replace(anchor, replacement), eol);
+  log('webAppService.ts: getURL now serves covers from the server');
+}
+
 /* ------------------------------------------------------------------ main */
 
 const root = parseRoot();
@@ -1277,6 +1325,7 @@ patchTranslations(root);
 patchPostHog(root);
 patchWebCoverImage(root);
 patchCoverMissingUrl(root);
+patchCoverUrlFromServer(root);
 
 // 环境变量不靠 .env.local 传给镜像。
 //
