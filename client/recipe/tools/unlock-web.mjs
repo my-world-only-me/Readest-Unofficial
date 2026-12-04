@@ -633,10 +633,16 @@ export const normalizeServerUrl = (raw: string): string => {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return trimmed;
-    // Drop a trailing slash from the path, then add exactly one back: an address
-    // pasted with "//" would otherwise stay "//", and the join would emit
+    // Drop any trailing slash, then add exactly one back: an address pasted as
+    // "https://host//" would otherwise stay "//" and the join would emit
     // "https://host//api/...".
-    return u.toString().replace(/\/+$/, '') + '/';
+    //
+    // A while loop rather than a regex literal: this snippet sits inside a
+    // template string, where the backslash of /\\/+$/ is eaten by the template
+    // and the output gets a bare //+$/ — a syntax error at build time.
+    let out = u.toString();
+    while (out.endsWith('/')) out = out.slice(0, -1);
+    return out + '/';
   } catch {
     return trimmed;
   }
