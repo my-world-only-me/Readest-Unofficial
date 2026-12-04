@@ -633,16 +633,15 @@ export const normalizeServerUrl = (raw: string): string => {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return trimmed;
-    // Drop any trailing slash, then add exactly one back: an address pasted as
-    // "https://host//" would otherwise stay "//" and the join would emit
-    // "https://host//api/...".
+    // Strip every trailing slash and do NOT add one back: callers join with
+    // base + "/api", so keeping a slash here produces "https://host//api".
     //
     // A while loop rather than a regex literal: this snippet sits inside a
-    // template string, where the backslash of /\\/+$/ is eaten by the template
-    // and the output gets a bare //+$/ — a syntax error at build time.
+    // template string, where a backslash in the trailing-slash pattern would be
+    // eaten by the template and the output would not parse.
     let out = u.toString();
     while (out.endsWith('/')) out = out.slice(0, -1);
-    return out + '/';
+    return out;
   } catch {
     return trimmed;
   }
