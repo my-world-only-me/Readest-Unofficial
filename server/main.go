@@ -230,6 +230,9 @@ func main() {
 		} else {
 			authH.AttachBlogSource(src)
 			authH.SetBlogAvatarBase(cfg.BlogAvatarBase)
+			// The profile avatar is relayed through this server; AVATAR_BASE swaps the
+			// upstream host when Gravatar is slow or blocked from here.
+			authH.SetAvatarBase(cfg.AvatarBase)
 			log.Printf("blog logins enabled (AUTH_SOURCE=typecho, prefix=%s)", cfg.TypechoTablePrefix)
 		}
 	}

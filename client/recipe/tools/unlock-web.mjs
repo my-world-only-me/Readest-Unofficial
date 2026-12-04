@@ -445,6 +445,7 @@ const PANEL_SUB_PAGE = `  if (showSelfHosted) {
 
 // Sentinels mark work this script has already done, so a re-run is a no-op.
 const SENTINEL_TELEMETRY = '// [readest-unlocked] self-hosted: no telemetry';
+const SENTINEL_COVER_MISSING = '// [readest-unlocked] no cover, no request';
 const SENTINEL_COVER = '// [readest-unlocked] remote cover fallback';
 
 const SERVER_TRANSLATIONS = {
@@ -1168,15 +1169,15 @@ function patchWebCoverImage(root) {
   },`;
 
   // getAPIBaseUrl has to be in scope before the new body can compile. The file
-  // imports from services/constants, which is the anchor we grow rather than
-  // hard-code the whole import block.
+  // already imports { isPWA } from './environment', so that line is the anchor
+  // we grow rather than hard-coding the whole import block.
   let patched = original.replace(anchor, replacement);
-  if (!patched.includes("from '@/services/environment'")) {
-    const importAnchor = /^import .* from '@\/services\/constants';$/m.exec(patched);
+  if (!patched.includes("from '@/services/environment'") && !patched.includes("getAPIBaseUrl } from './environment'")) {
+    const importAnchor = /^import \{ isPWA \} from '\.\/environment';$/m.exec(patched);
     if (importAnchor) {
       patched = patched.replace(
         importAnchor[0],
-        importAnchor[0] + "\nimport { getAPIBaseUrl } from '@/services/environment';",
+        "import { getAPIBaseUrl, isPWA } from './environment';",
       );
     } else {
       warn('webAppService.ts: import anchor not found; cover fallback may not compile');
@@ -1185,6 +1186,54 @@ function patchWebCoverImage(root) {
 
   writeText(file, patched, eol);
   log('webAppService.ts: remote cover fallback added');
+}
+
+/**
+ * 没有封面时不要发出会 404 的请求。
+ *
+ * getCoverImageBlobUrl 走 getBlobURL，而后者在 IndexedDB 没有内容时把入参原样
+ * 返回（catch 分支的 `return path`）。网页版的书是从服务端同步下来的元数据，
+ * 封面文件并不在本机，于是这个相对路径被当成图片地址放进 <img src>，浏览器按
+ * 页面同源去请求 /Readest/Books/<hash>/cover.png，落到前端路由上得到 404，
+ * 控制台里就是那条红色的 cover.png。
+ *
+ * 返回空串让调用方知道"没有封面"：BookCover 的 coverImageUrl 为空时直接画
+ * 标题占位块，不再挂 <img>。
+ */
+function patchCoverMissingUrl(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'src', 'services', 'bookService.ts');
+  if (!existsSync(file)) {
+    warn('bookService.ts: not found; missing covers will still 404');
+    return;
+  }
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_COVER_MISSING)) {
+    log('bookService.ts: missing-cover fallback already present');
+    return;
+  }
+
+  const anchor = `export async function getCoverImageBlobUrl(ctx: CoverContext, book: Book): Promise<string> {
+  return ctx.fs.getBlobURL(\`\${ctx.localBooksDir}/\${getCoverFilename(book)}\`, 'None');
+}`;
+  if (!original.includes(anchor)) {
+    warn('bookService.ts: getCoverImageBlobUrl anchor not found; missing covers will still 404');
+    return;
+  }
+
+  const replacement = `export async function getCoverImageBlobUrl(ctx: CoverContext, book: Book): Promise<string> {
+  const path = \`\${ctx.localBooksDir}/\${getCoverFilename(book)}\`;
+  const url = await ctx.fs.getBlobURL(path, 'None');
+  // ${SENTINEL_COVER_MISSING}
+  // getBlobURL hands back its input when the file is not in local storage, which
+  // on web is the normal case: the cover lives on the server. Returning that
+  // path makes the caller render an <img> for a URL that 404s; an empty string
+  // makes BookCover draw its placeholder instead.
+  return url === path ? '' : url;
+}`;
+
+  writeText(file, original.replace(anchor, replacement), eol);
+  log('bookService.ts: missing covers no longer 404');
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1206,6 +1255,7 @@ patchServerUrlSetting(root);
 patchTranslations(root);
 patchPostHog(root);
 patchWebCoverImage(root);
+patchCoverMissingUrl(root);
 
 // 环境变量不靠 .env.local 传给镜像。
 //

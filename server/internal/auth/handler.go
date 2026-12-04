@@ -42,6 +42,11 @@ type Handler struct {
 	blog *TypechoSource
 	// blogAvatarBase is the Gravatar-compatible host the blog uses.
 	blogAvatarBase string
+	// avatarBase is the Gravatar-compatible host /api/auth/avatar relays from.
+	// Empty keeps the public Gravatar host. Set it when Gravatar is slow or
+	// unreachable from the deployment's network — the mirrors take the same
+	// /avatar/<md5>?s=<size>&d=404 shape, so only the host changes.
+	avatarBase string
 	// sessions records signed-in devices. Nil disables the device list.
 	sessions store.SessionStore
 	// usage reports an account's stored bytes, so the token can carry it. Nil
@@ -415,6 +420,14 @@ func (h *Handler) AttachOAuthProviders(names []string) { h.oauthProviders = name
 // relative so the client works whatever host the deployment answers on.
 const avatarPath = "/api/auth/avatar"
 
+// defaultAvatarBase is the public Gravatar host. A deployment can point
+// AVATAR_BASE at a mirror without touching this file.
+const defaultAvatarBase = "https://www.gravatar.com"
+
+// SetAvatarBase overrides the Gravatar-compatible host the avatar proxy relays
+// from. Passing an empty string keeps the default.
+func (h *Handler) SetAvatarBase(base string) { h.avatarBase = strings.TrimSpace(base) }
+
 // Me returns the account behind the presented token.
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r)
@@ -618,7 +631,11 @@ func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(u.Email))))
-	upstream := "https://www.gravatar.com/avatar/" + hex.EncodeToString(sum[:]) +
+	base := h.avatarBase
+	if base == "" {
+		base = defaultAvatarBase
+	}
+	upstream := strings.TrimRight(base, "/") + "/avatar/" + hex.EncodeToString(sum[:]) +
 		"?s=" + strconv.Itoa(size) + "&d=404"
 
 	client := &http.Client{Timeout: 5 * time.Second}

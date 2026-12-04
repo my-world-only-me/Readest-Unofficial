@@ -86,6 +86,11 @@ type Config struct {
 	// BlogAvatarBase is the Gravatar-compatible host the blog uses for avatars.
 	// Empty uses the Typecho default (cn.cravatar.com).
 	BlogAvatarBase string
+	// AvatarBase is the Gravatar-compatible host /api/auth/avatar relays from.
+	// Empty uses the public Gravatar host. Set it when Gravatar is slow or
+	// blocked from the deployment's network: mirrors accept the same
+	// /avatar/<md5>?s=<size>&d=404 path, so only the host has to change.
+	AvatarBase string
 	// SendAddressDomain is the domain for "Send to Readest" addresses. Empty
 	// (the default) means the deployment receives no mail, so the settings page
 	// reports the feature as unavailable instead of showing a dead address.
@@ -172,6 +177,7 @@ func LoadConfig() Config {
 		TypechoDSN:            get("TYPECHO_DSN", ""),
 		TypechoTablePrefix:    get("TYPECHO_TABLE_PREFIX", "typecho_"),
 		BlogAvatarBase:        get("BLOG_AVATAR_BASE", ""),
+		AvatarBase:            get("AVATAR_BASE", ""),
 		SendAddressDomain:     get("SEND_ADDRESS_DOMAIN", ""),
 		TTSReadestEndpoint:    get("TTS_READEST_ENDPOINT", ""),
 		TTSReadestAPIKey:      get("TTS_READEST_API_KEY", ""),
