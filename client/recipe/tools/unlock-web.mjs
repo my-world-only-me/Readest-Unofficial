@@ -443,6 +443,10 @@ const PANEL_SUB_PAGE = `  if (showSelfHosted) {
 
 `;
 
+// Sentinels mark work this script has already done, so a re-run is a no-op.
+const SENTINEL_TELEMETRY = '// [readest-unlocked] self-hosted: no telemetry';
+const SENTINEL_COVER = '// [readest-unlocked] remote cover fallback';
+
 const SERVER_TRANSLATIONS = {
   'zh-CN': {
     'Self-hosted': '自托管',
@@ -609,8 +613,41 @@ const readStoredSetting = (key: string): string | null => {
   }
 };
 
+/**
+ * Normalise a self-hosted address to the shape the rest of the app assumes:
+ * an http(s) scheme and exactly one trailing slash.
+ *
+ * Without the slash a relative join lands on the wrong host — "https://host"
+ * plus "api/..." becomes "https://hostapi/...", which never resolves, so the
+ * request dies before it leaves the app and surfaces as "Failed to fetch".
+ * The connect probe normalised by hand (new URL(url + "/")) which is why the
+ * probe passed while every call after it failed.
+ *
+ * A value that is not a parseable http(s) URL comes back trimmed but otherwise
+ * untouched, so a typo still reaches the panel's own validation.
+ */
+export const normalizeServerUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return trimmed;
+    // Drop a trailing slash from the path, then add exactly one back: an address
+    // pasted with "//" would otherwise stay "//", and the join would emit
+    // "https://host//api/...".
+    return u.toString().replace(/\/+$/, '') + '/';
+  } catch {
+    return trimmed;
+  }
+};
+
 /** The user's self-hosted server URL, remembered even while disconnected. */
-export const getCustomServerUrl = (): string | null => readStoredSetting(CUSTOM_SERVER_URL_KEY);
+export const getCustomServerUrl = (): string | null => {
+  const stored = readStoredSetting(CUSTOM_SERVER_URL_KEY);
+  // Normalise on read as well as on write: an address stored by an earlier
+  // build has no slash, and re-entering it should not be needed to fix that.
+  return stored ? normalizeServerUrl(stored) : null;
+};
 
 /**
  * Whether the app is pointed at that server right now. Disconnecting clears only
@@ -1038,6 +1075,118 @@ function patchTranslations(root) {
  * over a stray badge would be the wrong trade.
  */
 
+
+/* ------------------------------------------------------- 自托管专属补丁 */
+
+/**
+ * 关掉 PostHog。
+ *
+ * 上游的 posthogKey 有一段 atob(NEXT_PUBLIC_DEFAULT_POSTHOG_KEY_BASE64) 兜底，
+ * 那是官方的项目 key，编进产物后任何自托管实例都会往 us.i.posthog.com 发数据。
+ * 自托管部署没有理由把使用数据交给第三方，而且内网或受限网络里这些请求会
+ * 失败重试，控制台刷出一串 ERR_BLOCKED_BY_CLIENT。
+ *
+ * 判据用 NEXT_PUBLIC_SELF_HOSTED：它在构建时就内联成字面量，不受运行环境影响，
+ * 也就绕开了 NEXT_PUBLIC_* 运行时改不动的老问题。
+ *
+ * 插在 process.env 读取之前，让 posthogKey / posthogUrl 直接是空串，
+ * initPostHog() 里的 !posthogKey 分支随即短路 —— 连 SDK 都不会加载。
+ */
+function patchPostHog(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'src', 'context', 'PHContext.tsx');
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_TELEMETRY)) {
+    log('PHContext.tsx: telemetry already disabled for self-hosted');
+    return;
+  }
+
+  const anchor = `const posthogUrl =
+  process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||`;
+  if (!original.includes(anchor)) {
+    warn('PHContext.tsx: posthogUrl anchor not found; telemetry stays on');
+    return;
+  }
+
+  const replacement = `// ${SENTINEL_TELEMETRY}
+// A self-hosted deployment sends nothing to PostHog. The key below used to fall
+// back to the upstream project's own token baked in at build time, so every
+// self-hosted instance reported usage to a third party — and on networks that
+// block that host the SDK retried in a loop.
+const SELF_HOSTED_BUILD = process.env['NEXT_PUBLIC_SELF_HOSTED'] === 'true';
+
+const posthogUrl = SELF_HOSTED_BUILD
+  ? ''
+  : process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||`;
+
+  writeText(file, original.replace(anchor, replacement), eol);
+  log('PHContext.tsx: telemetry disabled for self-hosted builds');
+}
+
+/**
+ * 让网页版能显示封面。
+ *
+ * WebAppService.readFile 只查 IndexedDB：网页版的书是同步下来的元数据，封面
+ * 文件不在本地，于是 reject，getBlobURL 捕获后把原始相对路径当图片地址返回，
+ * 浏览器去请求 /Readest/Books/.../cover.png，落到前端路由上 404。
+ *
+ * 这里在 getImageURL 上加一段回退：本地读不到时，用存储接口把封面取回来。
+ * 走的是 /api/storage/blob/<key>，和服务端下载同一条路，鉴权、范围请求都复用。
+ *
+ * 只在 path 不是 http(s) 绝对地址时接管 —— 已经是远程地址的封面不需要再包一层。
+ */
+function patchWebCoverImage(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'src', 'services', 'webAppService.ts');
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_COVER)) {
+    log('webAppService.ts: remote cover fallback already present');
+    return;
+  }
+
+  const anchor = `  async getImageURL(path: string) {
+    return await this.getBlobURL(path, 'None');
+  },`;
+  if (!original.includes(anchor)) {
+    warn('webAppService.ts: getImageURL anchor not found; covers stay local-only');
+    return;
+  }
+
+  const replacement = `  async getImageURL(path: string) {
+    const local = await this.getBlobURL(path, 'None');
+    // getBlobURL hands back the input unchanged when IndexedDB has no entry,
+    // which is the normal case on web: the cover lives on the server, not in
+    // this browser's storage.
+    if (local !== path) return local;
+    // ${SENTINEL_COVER}
+    if (/^https?:\\/\\//i.test(path)) return path;
+    try {
+      return getAPIBaseUrl() + '/storage/blob/' + path.replace(/^\\/+/, '');
+    } catch {
+      return local;
+    }
+  },`;
+
+  // getAPIBaseUrl has to be in scope before the new body can compile. The file
+  // imports from services/constants, which is the anchor we grow rather than
+  // hard-code the whole import block.
+  let patched = original.replace(anchor, replacement);
+  if (!patched.includes("from '@/services/environment'")) {
+    const importAnchor = /^import .* from '@\/services\/constants';$/m.exec(patched);
+    if (importAnchor) {
+      patched = patched.replace(
+        importAnchor[0],
+        importAnchor[0] + "\nimport { getAPIBaseUrl } from '@/services/environment';",
+      );
+    } else {
+      warn('webAppService.ts: import anchor not found; cover fallback may not compile');
+    }
+  }
+
+  writeText(file, patched, eol);
+  log('webAppService.ts: remote cover fallback added');
+}
+
 /* ------------------------------------------------------------------ main */
 
 const root = parseRoot();
@@ -1055,6 +1204,8 @@ patchAppConstants(root);
 patchCosmeticUi(root);
 patchServerUrlSetting(root);
 patchTranslations(root);
+patchPostHog(root);
+patchWebCoverImage(root);
 
 // 环境变量不靠 .env.local 传给镜像。
 //

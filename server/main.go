@@ -435,6 +435,10 @@ func main() {
 
 		// Account self-service.
 		r.Get("/api/auth/me", authH.Me)
+		// Gravatar sends no CORS header, so a page that fetches it through the
+		// service worker gets an opaque response and drops the image. Relaying it
+		// from this origin turns the request same-origin.
+		r.Get("/api/auth/avatar", authH.Avatar)
 		r.Post("/api/auth/password", authH.ChangePassword)
 		r.Delete("/api/auth/account", authH.DeleteAccount)
 

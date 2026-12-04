@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -84,6 +85,7 @@ const (
 	codeConflict   = "CONFLICT"
 	codeLocked     = "LOCKED"
 	codeServer     = "SERVER"
+	codeNotFound   = "NOT_FOUND"
 )
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
@@ -408,6 +410,11 @@ func (h *Handler) channels() []SignInChannel {
 // channel list can report them. Called once from main.
 func (h *Handler) AttachOAuthProviders(names []string) { h.oauthProviders = names }
 
+// avatarPath is where the client should fetch this account's avatar. It is a
+// same-origin path so the browser does not need CORS from Gravatar, and it stays
+// relative so the client works whatever host the deployment answers on.
+const avatarPath = "/api/auth/avatar"
+
 // Me returns the account behind the presented token.
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r)
@@ -442,13 +449,16 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 			"plan":  u.Plan,
 			// The web client reads avatar_url / picture / full_name from here,
 			// the same places Supabase's user object puts them. Without it the
-			// profile page renders an empty avatar frame. Gravatar is derived
-			// from the address, so no extra storage or column is needed.
+			// profile page renders an empty avatar frame.
+			//
+			// The address points at this server, not at Gravatar: Gravatar sends
+			// no CORS header and the client's service worker drops an opaque
+			// image response. /api/auth/avatar relays the bytes from this origin.
 			"user_metadata": map[string]string{
 				"email":      u.Email,
 				"full_name":  fullNameOf(u.Email),
-				"avatar_url": gravatarURL(u.Email, 256),
-				"picture":    gravatarURL(u.Email, 256),
+				"avatar_url": avatarPath,
+				"picture":    avatarPath,
 			},
 		},
 		"identities": linked,
@@ -576,4 +586,57 @@ func gravatarURL(email string, size int) string {
 	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(email))))
 	return "https://www.gravatar.com/avatar/" + hex.EncodeToString(sum[:]) +
 		"?s=" + strconv.Itoa(size) + "&d=404"
+}
+
+// Avatar serves the account's Gravatar image from this origin.
+//
+// The address is public — it is just an md5 of the email — but Gravatar sends no
+// CORS header, so a browser page that fetches it through the service worker gets
+// an opaque response and the image is dropped. Serving it here makes the URL
+// same-origin: no CORS, no third-party request from the page, and the client's
+// own image pipeline works unchanged.
+//
+// Cached for a day: a Gravatar changes rarely and this endpoint is hit on every
+// profile render.
+func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r)
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, codeAuth, "not authenticated")
+		return
+	}
+	u, err := h.users.GetUserByID(r.Context(), claims.Subject)
+	if err != nil || u == nil {
+		writeError(w, http.StatusNotFound, codeNotFound, "account not found")
+		return
+	}
+
+	size := 256
+	if raw := r.URL.Query().Get("size"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 16 && n <= 512 {
+			size = n
+		}
+	}
+
+	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(u.Email))))
+	upstream := "https://www.gravatar.com/avatar/" + hex.EncodeToString(sum[:]) +
+		"?s=" + strconv.Itoa(size) + "&d=404"
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(upstream)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, codeServer, "avatar service unreachable")
+		return
+	}
+	defer resp.Body.Close()
+
+	// d=404 means "this address has no avatar", which the client already handles
+	// by drawing its own placeholder — passing the 404 through keeps that path.
+	if resp.StatusCode != http.StatusOK {
+		writeError(w, http.StatusNotFound, codeNotFound, "no avatar for this account")
+		return
+	}
+
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = io.Copy(w, resp.Body)
 }

@@ -499,8 +499,41 @@ const readStoredSetting = (key: string): string | null => {
   }
 };
 
+/**
+ * Normalise a self-hosted address to the shape the rest of the app assumes:
+ * an http(s) scheme and exactly one trailing slash.
+ *
+ * Without the slash a relative join lands on the wrong host — "https://host"
+ * plus "api/..." becomes "https://hostapi/...", which never resolves, so the
+ * request dies before it leaves the app and surfaces as "Failed to fetch".
+ * The connect probe normalised by hand (new URL(url + "/")) which is why the
+ * probe passed while every call after it failed.
+ *
+ * A value that is not a parseable http(s) URL comes back trimmed but otherwise
+ * untouched, so a typo still reaches the panel's own validation.
+ */
+export const normalizeServerUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return trimmed;
+    // Drop a trailing slash from the path, then add exactly one back: an address
+    // pasted with "//" would otherwise stay "//", and the join would emit
+    // "https://host//api/...".
+    return u.toString().replace(/\/+$/, '') + '/';
+  } catch {
+    return trimmed;
+  }
+};
+
 /** The user's self-hosted server URL, remembered even while disconnected. */
-export const getCustomServerUrl = (): string | null => readStoredSetting(CUSTOM_SERVER_URL_KEY);
+export const getCustomServerUrl = (): string | null => {
+  const stored = readStoredSetting(CUSTOM_SERVER_URL_KEY);
+  // Normalise on read as well as on write: an address stored by an earlier
+  // build has no slash, and re-entering it should not be needed to fix that.
+  return stored ? normalizeServerUrl(stored) : null;
+};
 
 /**
  * Whether the app is pointed at that server right now. Disconnecting clears only
