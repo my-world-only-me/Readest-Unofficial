@@ -1107,8 +1107,15 @@ function patchPostHog(root) {
     return;
   }
 
+  // The anchor has to span both constants. Matching only the first two lines of
+  // posthogUrl left its atob fallback and the whole posthogKey block behind,
+  // which produced a duplicate `const posthogKey` and a compile error.
   const anchor = `const posthogUrl =
-  process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||`;
+  process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_URL_BASE64']!);
+const posthogKey =
+  process.env['NEXT_PUBLIC_POSTHOG_KEY'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_KEY_BASE64']!);`;
   if (!original.includes(anchor)) {
     warn('PHContext.tsx: posthogUrl anchor not found; telemetry stays on');
     return;
@@ -1123,7 +1130,16 @@ const SELF_HOSTED_BUILD = process.env['NEXT_PUBLIC_SELF_HOSTED'] === 'true';
 
 const posthogUrl = SELF_HOSTED_BUILD
   ? ''
-  : process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||`;
+  : process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_URL_BASE64']!);
+// The key has to be blanked too, not just the host. initPostHog() short-circuits
+// on !posthogKey, so an empty host with a real key still initialises the SDK —
+// which then posts to a relative /e and every one of those lands on this server
+// as a 404.
+const posthogKey = SELF_HOSTED_BUILD
+  ? ''
+  : process.env['NEXT_PUBLIC_POSTHOG_KEY'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_KEY_BASE64']!);`;
 
   writeText(file, original.replace(anchor, replacement), eol);
   log('PHContext.tsx: telemetry disabled for self-hosted builds');
