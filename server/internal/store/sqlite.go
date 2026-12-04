@@ -30,6 +30,19 @@ func NewSqliteStore(dsn string) (*SqliteStore, error) {
 	// Belt and braces for the first connection, and a no-op for the rest.
 	_, _ = db.Exec(`PRAGMA journal_mode=WAL;`)
 	_, _ = db.Exec(`PRAGMA busy_timeout=30000;`)
+
+	// Cap the pool. SQLite serialises writers: WAL lets readers run alongside one
+	// writer, but a second writer still waits, and beyond a couple of concurrent
+	// pushes the waits pile up into "database is locked" even with a 30s
+	// busy_timeout. An unbounded pool only makes that worse — dozens of
+	// connections all queuing for the same write lock.
+	//
+	// A small pool keeps the queue in Go (where it costs a goroutine) instead of
+	// in SQLite (where it costs a timeout). Reads are unaffected in practice:
+	// they are fast and the pool hands the connection back immediately.
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxLifetime(0)
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS books (
 			id TEXT, user_id TEXT, book_hash TEXT, meta_hash TEXT,
