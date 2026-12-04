@@ -1,0 +1,58 @@
+# Readest Web 前端
+#
+# 与 ../server/ 配套：那个是同步服务端（:8080），这个是 Next.js 前端（:3000）。
+# 两者跑在同一台机器上，由宿主 nginx 按路径分流：
+#
+#   /api/*  /auth/v1/*  /s/*  /link  → 同步服务端
+#   /                                → 前端
+#
+# 根路径还要按 Accept / Referer 再分一次（客户端探活用 GET / 拿服务标识），
+# 那部分在 nginx 的 vhost 里，不在这个文件。
+#
+# 下面所有 example.com 都要换成自己的域名。它们不写真实值，是因为这份文件
+# 随仓库公开：把生产域名填进来，等于把部署入口连同结构一起交出去。
+
+services:
+  web:
+    image: ghcr.io/my-world-only-me/readest-unofficial-web:latest
+    container_name: readest-web
+    restart: unless-stopped
+    # 绑 docker0 网关而不是回环：nginx 跑在自定义网络的容器里，
+    # 绑 127.0.0.1 的端口它连不到，只会得到 502。
+    ports:
+      - '172.20.0.1:3300:3000'
+    environment:
+      NODE_ENV: production
+
+      # ── 自托管开关 ──────────────────────────────────────────────────────
+      # 这个镜像在构建时已把 NEXT_PUBLIC_SELF_HOSTED 内联成 true，
+      # 这里再给一次是为了让运行时的 getServerRuntimeConfig 也读到。
+      SELF_HOSTED: 'true'
+
+      # ── 后端地址 ────────────────────────────────────────────────────────
+      # 三项都要给，且都指向自己的服务端：
+      #   apiBaseUrl  业务 API（/api/*）
+      #   supabaseUrl 认证 API（/auth/v1/*）
+      # 只配前者的话 supabase-js 会回退到上游内置的官方项目，
+      # 网页版登录就会跳去官方、再被回调成桌面端的深链。
+      API_BASE_URL: https://read.example.com
+      SITE_URL: https://read.example.com
+      SUPABASE_URL: https://read.example.com
+      # 服务端没设 SUPABASE_ANON_KEY 时这个值不会被校验，占位即可。
+      SUPABASE_ANON_KEY: anon
+
+      # ── 配额 ────────────────────────────────────────────────────────────
+      # 显式置空，让前端读服务端的 QUOTA_BYTES。
+      #
+      # 镜像里内联了 53687091200（50 GiB）作为兜底字面量，运行时不能删只能盖；
+      # 传空串会让 getServerRuntimeConfig 走到 `process.env.X ?? "53687091200"`
+      # 的 undefined 分支。不盖的话，同一个账号在桌面端看到服务端配的 20 GB、
+      # 在网页版看到 50 GB，超出真实配额后前端还以为有空间。
+      STORAGE_FIXED_QUOTA: ''
+      TRANSLATION_FIXED_QUOTA: ''
+
+      # ── CJK 字体 ────────────────────────────────────────────────────────
+      # 上游默认从 storage.readest.com 取内置中文字体，那个域名只对
+      # readest.com 的来源放行 CORS，自定义域名下每个字体都会被拦。
+      # 指向自己 CDN 上的一份镜像，目录结构为 <prefix>/font/dist。
+      FONT_BASE_URL: https://cdn.example.com/readest/font/dist
