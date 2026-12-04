@@ -120,6 +120,9 @@ function replaceOnce(text, anchor, replacement, label) {
 
 /* ------------------------------------------------------------ patch 1 + 2 */
 
+// Marks work this script has already done, so a re-run is a no-op.
+const SENTINEL_TELEMETRY = '// [readest-unlocked] self-hosted: no telemetry';
+
 const SENTINEL_GATE = `// ${MARKER} Premium gates open only while a self-hosted server is connected.`;
 const SENTINEL_MARKER = `// ${MARKER} Build marker: identifiable from the shipped bundle.`;
 const SENTINEL_NOTICE = `{/* ${MARKER} modification notice (AGPL section 5) */}`;
@@ -1044,6 +1047,56 @@ const SERVER_TRANSLATIONS = {
   },
 };
 
+/**
+ * 关掉 PostHog。
+ *
+ * 桌面端和网页版走同一个 PHContext：initPostHog() 只看 !posthogKey，没有平台
+ * 判断，而 posthogKey 的兜底是构建时内联的官方项目 token。也就是说打完补丁的
+ * 客户端照样会把使用数据发到 us.i.posthog.com —— 自托管部署没有理由把数据
+ * 交给第三方，被网络阻断时 SDK 还会反复重试。
+ *
+ * 两个常量都要置空：只清 host 的话 key 非空，SDK 仍会初始化，然后把事件发到
+ * 相对路径 /e，落到应用自己的路由上。
+ */
+function patchPostHog(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'src', 'context', 'PHContext.tsx');
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_TELEMETRY)) {
+    log('PHContext.tsx: telemetry already disabled');
+    return;
+  }
+
+  const anchor = `const posthogUrl =
+  process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_URL_BASE64']!);
+const posthogKey =
+  process.env['NEXT_PUBLIC_POSTHOG_KEY'] ||
+  atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_KEY_BASE64']!);`;
+  if (!original.includes(anchor)) {
+    warn('PHContext.tsx: posthog anchors not found; telemetry stays on');
+    return;
+  }
+
+  const replacement = `// ${SENTINEL_TELEMETRY}
+// A self-hosted build sends nothing to PostHog. Both constants have to go: the
+// SDK initialises on posthogKey alone, so blanking only the host would leave it
+// posting to a relative /e.
+const SELF_HOSTED_BUILD = process.env['NEXT_PUBLIC_SELF_HOSTED'] === 'true';
+
+const posthogUrl = SELF_HOSTED_BUILD
+  ? ''
+  : process.env['NEXT_PUBLIC_POSTHOG_HOST'] ||
+    atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_URL_BASE64']!);
+const posthogKey = SELF_HOSTED_BUILD
+  ? ''
+  : process.env['NEXT_PUBLIC_POSTHOG_KEY'] ||
+    atob(process.env['NEXT_PUBLIC_DEFAULT_POSTHOG_KEY_BASE64']!);`;
+
+  writeText(file, original.replace(anchor, replacement), eol);
+  log('PHContext.tsx: telemetry disabled for self-hosted builds');
+}
+
 function patchTranslations(root) {
   for (const [locale, entries] of Object.entries(SERVER_TRANSLATIONS)) {
     const file = path.join(
@@ -1589,6 +1642,7 @@ patchAboutWindow(root);
 patchServerUrlSetting(root);
 patchAndroidUpdaterKeys(root);
 patchTranslations(root);
+patchPostHog(root);
 patchIosPageFlipModel(root);
 patchIosOnDeviceLlm(root);
 const skippedCosmetic = patchCosmeticUi(root);
