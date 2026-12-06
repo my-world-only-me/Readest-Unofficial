@@ -97,7 +97,12 @@ func (h *Handler) resolveBlogAccount(ctx context.Context, blogUser *typecho.User
 	name := blogUser.DisplayName()
 	// Typecho has no avatar column: the picture is Gravatar's, derived from the
 	// address. Carry it across so the profile shows the same face as the blog.
-	avatar := blogUser.AvatarURL(h.blogAvatarBase)
+	//
+	// Store the same-origin proxy path, not the Gravatar URL itself. Gravatar
+	// sends no CORS header, so a browser page that fetches it through the
+	// service worker gets an opaque response and drops the image — the client's
+	// avatar silently fails. /api/auth/avatar relays the bytes from this origin.
+	avatar := avatarPath
 
 	if existing != nil {
 		// Keep the blog's name and face in sync: they are what the user chose.
