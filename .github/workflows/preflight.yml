@@ -72,10 +72,10 @@ jobs:
       # `verify.mjs` only read and rewrite files, and the files they touch are
       # all in the upstream repository itself.
       - name: Apply the unlock patch
-        run: node .recipe/tools/unlock.mjs
+        run: node .recipe/client/recipe/tools/unlock.mjs
 
       - name: Verify the patched sources
-        run: node .recipe/tools/verify.mjs
+        run: node .recipe/client/recipe/tools/verify.mjs
 
       # Nothing to do with upstream, and deliberately in the cheap daily job: the
       # build workflow's release writes must stay gated on `publish`, which is
@@ -83,7 +83,7 @@ jobs:
       # added later without that guard would otherwise publish from a branch
       # nobody builds for users.
       - name: Check the build workflow's publish gate
-        run: cd .recipe && node tools/check-workflow.mjs
+        run: cd .recipe/client/recipe && node tools/check-workflow.mjs
 
       # Also about the build, not the patch: upstream can start compiling a crate
       # that needs a `-dev` package this recipe's Linux legs do not install, and
@@ -91,7 +91,7 @@ jobs:
       # CPAL's `alsa-sys`, #7240). Checked against the checkout this job already
       # has, so it stays in the cheap job.
       - name: Check the Linux dependency list still covers the tree
-        run: node .recipe/tools/check-linux-deps.mjs --root "$GITHUB_WORKSPACE"
+        run: node .recipe/client/recipe/tools/check-linux-deps.mjs --root "$GITHUB_WORKSPACE"
 
       - name: Record what was checked
         if: always()
@@ -132,7 +132,7 @@ jobs:
           node tools/verify.mjs --root <readest-checkout>
           \`\`\`"
 
-          node .recipe/tools/report-failure.mjs \
+          node .recipe/client/recipe/tools/report-failure.mjs \
             --title "Patch no longer applies to ${UPSTREAM_REPO}@${REF}" \
             --body "$body" \
             --label preflight-failure
