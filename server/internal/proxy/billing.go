@@ -68,10 +68,14 @@ func GiftCards(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, []interface{}{})
 }
 
-// GiftClaim serves POST /api/gift/claim. Claiming a code cannot succeed without
-// a store; report that rather than a missing route.
+// GiftClaim serves POST /api/gift/claim.
+//
+// There is no store, so no code can be worth anything. Answering "claimed: 0"
+// rather than an error keeps the account page quiet: the client calls this on
+// load, and a 404 there surfaces as "failed to claim gift cards" — a fault
+// rather than "this server sells nothing".
 func GiftClaim(w http.ResponseWriter, r *http.Request) {
-	writeAPIError(w, http.StatusNotFound, "VALIDATION", "gift cards are not available on this server")
+	writeJSON(w, map[string]interface{}{"claimed": 0})
 }
 
 // SendInboxClaim serves POST /api/send/inbox/claim.

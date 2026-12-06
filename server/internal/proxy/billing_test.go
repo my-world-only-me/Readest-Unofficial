@@ -79,22 +79,23 @@ func TestStripePortalSaysUnavailable(t *testing.T) {
 	}
 }
 
-// TestGiftClaimReportsUnavailable: claiming cannot succeed without a store, and
-// must say so rather than pretend.
-func TestGiftClaimReportsUnavailable(t *testing.T) {
+// TestGiftClaimIsQuiet: the account page calls this on load, so it answers
+// "claimed 0" rather than an error. A 404 there reads as a fault in the console
+// even though nothing is wrong — this deployment simply sells nothing.
+func TestGiftClaimIsQuiet(t *testing.T) {
 	rec := httptest.NewRecorder()
 	GiftClaim(rec, httptest.NewRequest("POST", "/", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("got %d, want 404", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", rec.Code)
 	}
 	var body struct {
-		Code string `json:"code"`
+		Claimed *int `json:"claimed"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("body is not JSON: %s", rec.Body.String())
 	}
-	if body.Code != "VALIDATION" {
-		t.Fatalf("code = %q", body.Code)
+	if body.Claimed == nil || *body.Claimed != 0 {
+		t.Fatalf("claimed = %v, want 0", body.Claimed)
 	}
 }
 

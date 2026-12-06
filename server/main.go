@@ -430,6 +430,13 @@ func main() {
 	r.Post("/api/auth/device/code", authH.DeviceCode)
 	r.Post("/api/auth/device/token", authH.DeviceToken)
 
+	// The plan list is public information: it describes what this deployment
+	// offers, not what the caller owns. The account page fetches it before a
+	// session exists, so keeping it behind RequireAuth turned every load into a
+	// 401 in the console — which reads like a broken server rather than "there
+	// is a plan list and you are not signed in yet".
+	r.Get("/api/stripe/plans", proxy.StripePlans)
+
 	// Protected routes (require Bearer JWT)
 	r.Group(func(r chi.Router) {
 		r.Use(func(next http.Handler) http.Handler {
@@ -449,7 +456,9 @@ func main() {
 		// account page calls these on every load; a 404 there shows up as
 		// "failed to load the subscription plan", which reads like a fault
 		// rather than "nothing is for sale".
-		r.Get("/api/stripe/plans", proxy.StripePlans)
+		//
+		// /api/stripe/plans is registered above, outside this group: reading
+		// the plan list must not require a session.
 		r.Post("/api/stripe/portal", proxy.StripePortal)
 		r.Get("/api/gift/prices", proxy.GiftPrices)
 		r.Get("/api/gift/cards", proxy.GiftCards)
