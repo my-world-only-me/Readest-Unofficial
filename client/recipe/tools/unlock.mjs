@@ -121,6 +121,7 @@ function replaceOnce(text, anchor, replacement, label) {
 /* ------------------------------------------------------------ patch 1 + 2 */
 
 // Marks work this script has already done, so a re-run is a no-op.
+const SENTINEL_PDFJS = '// [readest-unlocked] postcss via pnpm exec';
 const SENTINEL_TELEMETRY = '// [readest-unlocked] self-hosted: no telemetry';
 
 const SENTINEL_GATE = `// ${MARKER} Premium gates open only while a self-hosted server is connected.`;
@@ -1058,6 +1059,41 @@ const SERVER_TRANSLATIONS = {
  * 两个常量都要置空：只清 host 的话 key 非空，SDK 仍会初始化，然后把事件发到
  * 相对路径 /e，落到应用自己的路由上。
  */
+/**
+ * setup-vendors 的两个 CSS 步骤改用 pnpm exec。
+ *
+ * 上游写的是 npx postcss。在 Linux 上 npx 会顺着 node_modules/.bin 找到
+ * postcss；Windows 上它把包名拼成了相对路径，报
+ *
+ *     Cannot find module 'D:\\a\\...\\apps\\postcss-cli\\index.js'
+ *
+ * 于是 Stage the pdf.js vendor assets 这一步在 Windows 腿必挂，而 android/ios
+ * （Linux/macOS）一切正常。postcss-cli 本来就在 devDependencies 里，pnpm exec
+ * 用的就是同一份，只是解析方式对 workspace 更可靠。
+ */
+function patchPdfjsPostcss(root) {
+  const file = path.join(root, 'apps', 'readest-app', 'package.json');
+  const { text: original, eol } = readText(file);
+
+  if (original.includes(SENTINEL_PDFJS)) {
+    log('package.json: pdfjs css step already uses pnpm exec');
+    return;
+  }
+
+  // Only the two scripts that shell out to npx. Replacing the substring keeps
+  // the rest of package.json byte-identical.
+  const before = original;
+  const after = original.replace(/"npx postcss /g, '"pnpm exec postcss ');
+  if (after === before) {
+    warn('package.json: no "npx postcss" script found; Windows may fail at setup-vendors');
+    return;
+  }
+
+  const count = (before.match(/"npx postcss /g) || []).length;
+  writeText(file, after, eol);
+  log(`package.json: ${count} pdfjs css step(s) now use pnpm exec`);
+}
+
 function patchPostHog(root) {
   const file = path.join(root, 'apps', 'readest-app', 'src', 'context', 'PHContext.tsx');
   const { text: original, eol } = readText(file);
@@ -1643,6 +1679,7 @@ patchServerUrlSetting(root);
 patchAndroidUpdaterKeys(root);
 patchTranslations(root);
 patchPostHog(root);
+patchPdfjsPostcss(root);
 patchIosPageFlipModel(root);
 patchIosOnDeviceLlm(root);
 const skippedCosmetic = patchCosmeticUi(root);
