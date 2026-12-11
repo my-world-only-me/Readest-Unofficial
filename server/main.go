@@ -296,6 +296,18 @@ func main() {
 		storageH.AttachFingerprintStore(fs2)
 	}
 
+	// Opaque object names: the client's readable path stays the key it uses, the
+	// bytes live under a random name. Off unless STORAGE_UUID_NAMES=true, and a
+	// backend without the alias table leaves it off rather than failing reads.
+	if aliases, ok := ms.(store.StorageAliasStore); ok {
+		storageH.AttachStorageAliases(aliases, cfg.StorageUUIDNames)
+		if cfg.StorageUUIDNames {
+			slog.Info("storage: objects are stored under opaque names")
+		}
+	} else if cfg.StorageUUIDNames {
+		slog.Warn("storage: STORAGE_UUID_NAMES ignored; backend has no alias table")
+	}
+
 	// A CDN in front of the bucket takes the byte transfer off this process:
 	// signature checks stay here, the body comes from the CDN. Configured only
 	// when S3 storage is actually in use — with local disk there is nothing to

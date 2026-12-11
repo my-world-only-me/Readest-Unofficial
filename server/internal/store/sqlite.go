@@ -165,6 +165,18 @@ func NewSqliteStore(dsn string) (*SqliteStore, error) {
 		);
 		CREATE INDEX IF NOT EXISTS idx_book_fingerprints_lookup
 			ON book_fingerprints (user_id, fingerprint);
+		-- 存储别名：客户端看到的可读路径 <-> 对象实际存放的名字。
+		-- 开启 STORAGE_UUID_NAMES 后，磁盘上的对象用随机名，客户端仍按自己
+		-- 上传时用的路径读写，两边靠这张表对应起来。按账号隔离。
+		CREATE TABLE IF NOT EXISTS storage_aliases (
+			user_id TEXT NOT NULL,
+			logical_key TEXT NOT NULL,
+			physical_key TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (user_id, logical_key)
+		);
+		CREATE INDEX IF NOT EXISTS idx_storage_aliases_physical
+			ON storage_aliases (user_id, physical_key);
 		-- Incremental cursors are keyed by user, so every list query must be
 		-- able to use an index on (user_id, cursor) instead of scanning the
 		-- whole table once a second account exists.

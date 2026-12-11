@@ -2,8 +2,12 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -32,6 +36,11 @@ type StorageHandler struct {
 	// through this process. cdnPrefix is the S3 object prefix the CDN path needs.
 	cdnOrigin string
 	cdnPrefix string
+	// aliases records the mapping between the readable key a client uses and the
+	// opaque name an object is actually stored under. Nil, or opaqueNames false,
+	// keeps the original behaviour: the object name is the client's own path.
+	aliases     store.StorageAliasStore
+	opaqueNames bool
 
 	usageMu    sync.Mutex
 	usageCache map[string]usageEntry
@@ -69,6 +78,72 @@ func NewStorageHandler(ms store.MetadataStore, fs store.FileStore, quotaBytes in
 // AttachFingerprintStore enables content-based duplicate detection for uploads.
 func (h *StorageHandler) AttachFingerprintStore(s store.BookFingerprintStore) {
 	h.fingerprints = s
+}
+
+// AttachStorageAliases turns on opaque object names.
+//
+// With this on, an uploaded object is written under a random name inside its
+// book directory and the readable path the client sent is kept in the alias
+// table. The client keeps working with the readable path — it never sees the
+// random one — so nothing on that side changes.
+//
+// What it buys: the object store no longer carries book titles in its keys or in
+// the URLs the CDN serves, and no filename has to survive URL escaping. What it
+// costs: one extra lookup per read, and an alias row per object.
+//
+// A nil store leaves the feature off regardless of the flag, so a deployment
+// whose backend has no alias table keeps the old behaviour instead of failing.
+func (h *StorageHandler) AttachStorageAliases(s store.StorageAliasStore, enabled bool) {
+	h.aliases = s
+	h.opaqueNames = enabled && s != nil
+}
+
+// opaqueKeyFor derives the object name for a logical key: same directory, random
+// filename with the original extension kept.
+//
+// The extension is kept on purpose. It is not a secret — the client already knows
+// it — and losing it would make the object store's own listings and any debugging
+// tool unable to tell an epub from a cover.
+func (h *StorageHandler) opaqueKeyFor(logicalKey string) string {
+	dir, name := logicalKey, ""
+	if i := strings.LastIndex(logicalKey, "/"); i >= 0 {
+		dir, name = logicalKey[:i], logicalKey[i+1:]
+	}
+	ext := ""
+	if i := strings.LastIndex(name, "."); i > 0 {
+		ext = name[i:]
+	}
+	return dir + "/" + uuidName() + ext
+}
+
+// uuidName returns a random 32-hex identifier. Random, not derived from the
+// original name: a hash of the title would still confirm a guessed title.
+func uuidName() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail in practice; fall back to time so an upload
+		// still gets a unique-enough name rather than an empty one.
+		now := time.Now().UnixNano()
+		binary.BigEndian.PutUint64(b[:8], uint64(now))
+		binary.BigEndian.PutUint64(b[8:], uint64(now)^0x9e3779b97f4a7c15)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// physicalKey resolves a logical key to where the object actually lives.
+//
+// An account with no alias for this key gets the key back unchanged: files
+// uploaded before the feature was switched on, and books synced from a deployment
+// that never enabled it, both live under their own names.
+func (h *StorageHandler) physicalKey(ctx context.Context, uid, logicalKey string) string {
+	if !h.opaqueNames || h.aliases == nil {
+		return logicalKey
+	}
+	physical, err := h.aliases.ResolveStorageAlias(ctx, uid, logicalKey)
+	if err != nil || physical == "" {
+		return logicalKey
+	}
+	return physical
 }
 
 // AttachCDNOrigin makes blob GETs redirect to a CDN that serves the same objects.
@@ -120,13 +195,32 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := buildKey(uid, body)
+
+	// With opaque names on, the object is written under a random name and the
+	// readable key is remembered. The signed URLs below therefore point at the
+	// physical key; every later read arrives with the logical one and is resolved
+	// in BlobGet.
+	writeKey := key
+	if h.opaqueNames && h.aliases != nil {
+		writeKey = h.opaqueKeyFor(key)
+		// Record before answering: a PUT that starts immediately must already be
+		// resolvable, otherwise the follow-up GET races the alias row.
+		if err := h.aliases.SaveStorageAlias(r.Context(), uid, key, writeKey); err != nil {
+			slog.Error("storage: record alias", "user_id", uid, "key", key, "error", err)
+			writeError(w, err)
+			return
+		}
+	}
+
 	// Signed, absolute URLs. Both properties are mandatory for the desktop app:
 	// it uploads through a Rust reqwest client that rejects a relative URL, and
 	// it sends NO Authorization header on that PUT.
 	resp := map[string]string{
-		"uploadUrl": h.blobURL(r, key, http.MethodPut),
+		"uploadUrl": h.blobURL(r, writeKey, http.MethodPut),
 	}
-	if dl := h.fs.DownloadURL(key); dl != "" {
+	if dl := h.fs.DownloadURL(writeKey); dl != "" {
+		// The download URL is the one the client keeps. It must address the
+		// logical key, because that is what the client asks for later.
 		resp["downloadUrl"] = h.blobURL(r, key, http.MethodGet)
 	}
 	writeJSON(w, resp)
@@ -203,17 +297,23 @@ func (h *StorageHandler) Download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing fileKey","code":"VALIDATION"}`, http.StatusBadRequest)
 		return
 	}
+	// Existence is checked on the stored name, but the signed URL is built from
+	// the logical one: that is what the client will keep and re-request, and
+	// BlobGet resolves it again. Signing the physical name would work too, but it
+	// would leak the opaque name into client state and break the moment the alias
+	// is recreated.
+	stored := h.physicalKey(r.Context(), middleware.UserID(r), key)
 	// Refuse to sign a URL for a file that is not there.
 	//
 	// Without this the client gets a perfectly valid URL, then a 404 on the blob,
-	// and retries 鈥?which is exactly what an account switch produces: the synced
+	// and retries — which is exactly what an account switch produces: the synced
 	// book rows are visible but the bytes belong to the previous account's
 	// namespace. A 404 here names the real problem instead of hiding it behind a
 	// signed URL that cannot work.
 	//
 	// GetRange with length 0 reports existence without reading the file, so this
 	// costs a stat rather than a download.
-	if !h.blobExists(r, key) {
+	if !h.blobExists(r, stored) {
 		http.Error(w, `{"error":"file not found","code":"NOT_FOUND"}`, http.StatusNotFound)
 		return
 	}
@@ -314,6 +414,17 @@ func (h *StorageHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	// Map the names on disk back to the names the client knows, BEFORE filtering
+	// and sorting: `search` looks for a book title, and an opaque object name
+	// carries none. Objects stored before the feature was switched on have no
+	// alias and keep their own name.
+	if h.opaqueNames && h.aliases != nil {
+		for i := range all {
+			if logical, err := h.aliases.ReverseStorageAlias(r.Context(), uid, all[i].Key); err == nil && logical != "" {
+				all[i].Key = logical
+			}
+		}
 	}
 	// filter
 	filtered := make([]store.FileMeta, 0, len(all))
@@ -510,6 +621,25 @@ func (h *StorageHandler) Stats(w http.ResponseWriter, r *http.Request) {
 }
 
 // DELETE /api/storage/delete?fileKey=
+// deleteObject removes an object and its alias.
+//
+// The alias row is dropped even when the object was already gone: a leftover row
+// would make a later upload of the same logical key resolve to a name nothing
+// ever writes, and reads of it would 404 with a key that looks present.
+func (h *StorageHandler) deleteObject(ctx context.Context, uid, key string) error {
+	stored := h.physicalKey(ctx, uid, key)
+	if err := h.fs.Delete(ctx, stored); err != nil {
+		return err
+	}
+	if h.opaqueNames && h.aliases != nil && stored != key {
+		if err := h.aliases.DeleteStorageAlias(ctx, uid, key); err != nil {
+			slog.Warn("storage: drop alias", "user_id", uid, "key", key, "error", err)
+		}
+	}
+	return nil
+}
+
+// DELETE /api/storage/delete?fileKey=
 func (h *StorageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("fileKey")
 	uid := middleware.UserID(r)
@@ -522,7 +652,7 @@ func (h *StorageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden","code":"AUTH"}`, http.StatusForbidden)
 		return
 	}
-	if err := h.fs.Delete(r.Context(), key); err != nil {
+	if err := h.deleteObject(r.Context(), uid, key); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -548,7 +678,7 @@ func (h *StorageHandler) Purge(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, map[string]string{"fileKey": k, "error": "forbidden"})
 			continue
 		}
-		if err := h.fs.Delete(r.Context(), k); err != nil {
+		if err := h.deleteObject(r.Context(), uid, k); err != nil {
 			failed = append(failed, map[string]string{"fileKey": k, "error": err.Error()})
 		} else {
 			success = append(success, k)

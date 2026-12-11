@@ -54,7 +54,14 @@ type Config struct {
 	S3CacheDir string
 	// S3CacheBytes bounds that spool; zero uses 2 GiB.
 	S3CacheBytes int64
-	QuotaBytes   int64
+	// StorageUUIDNames stores each uploaded object under a random name instead of
+	// the readable path the client sent, keeping the readable one in an alias row.
+	//
+	// Off by default: it is a privacy/layout choice, not a correctness fix, and
+	// turning it on for an existing deployment leaves the files already uploaded
+	// where they are (they have no alias, so reads fall through to the old name).
+	StorageUUIDNames bool
+	QuotaBytes       int64
 
 	// AllowRegistration lets anyone create an account. Off by default: a
 	// self-hosted server is normally shared with a handful of people, and an
@@ -167,6 +174,7 @@ func LoadConfig() Config {
 		S3PublicBase:          get("S3_PUBLIC_BASE", ""),
 		S3CacheDir:            get("S3_CACHE_DIR", "/app/data/s3cache"),
 		S3CacheBytes:          getInt64("S3_CACHE_BYTES", 2<<30),
+		StorageUUIDNames:      get("STORAGE_UUID_NAMES", "false") == "true",
 		QuotaBytes:            getInt64("QUOTA_BYTES", 1<<60),
 		AllowRegistration:     get("ALLOW_REGISTRATION", "false") == "true",
 		SupabaseAnonKey:       get("SUPABASE_ANON_KEY", ""),

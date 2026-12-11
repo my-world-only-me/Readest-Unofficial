@@ -263,6 +263,11 @@ func (h *StorageHandler) BlobGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// `key` stays the logical one: it is what the client asked for, and its last
+	// segment is the readable filename the download should carry. `stored` is
+	// where the bytes actually are — the same string unless opaque names are on.
+	stored := h.physicalKey(r.Context(), uid, key)
+
 	// With a CDN configured, hand the transfer off after authorising it.
 	//
 	// The signature above is what decides access — it is checked here, before the
@@ -273,7 +278,7 @@ func (h *StorageHandler) BlobGet(w http.ResponseWriter, r *http.Request) {
 	//
 	// 302 rather than 301: the target contains per-request state, and a cached
 	// permanent redirect would keep serving one user's path to another.
-	if cdn := h.cdnURL(key); cdn != "" {
+	if cdn := h.cdnURL(stored); cdn != "" {
 		http.Redirect(w, r, cdn, http.StatusFound)
 		return
 	}
@@ -292,11 +297,14 @@ func (h *StorageHandler) BlobGet(w http.ResponseWriter, r *http.Request) {
 
 	offset, length, ranged := parseRangeHeader(r.Header.Get("Range"))
 
-	rc, total, err := h.fs.GetRange(r.Context(), key, offset, length)
+	rc, total, err := h.fs.GetRange(r.Context(), stored, offset, length)
 	if err != nil {
 		// Backward compatibility: files uploaded before the key-format fix live
 		// under owner/books/<hash>/Readest/Books/<hash>/<file> (replicas: same
 		// nesting under owner/replicas/...). Try that legacy location too.
+		//
+		// Derived from the logical key, not `stored`: the legacy layout predates
+		// opaque names, so anything living there was stored under its own name.
 		if legacy, ok := legacyStorageKey(key); ok {
 			rc, total, err = h.fs.GetRange(r.Context(), legacy, offset, length)
 		}
