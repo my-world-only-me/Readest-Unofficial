@@ -77,10 +77,15 @@ func (h *Handler) supabaseUserFor(u *store.UserRow) supabaseUser {
 	}
 	// Both keys are emitted: the header tries `picture` first, then
 	// `avatar_url`, and other Supabase-shaped consumers read only one of them.
-	if u.AvatarURL != "" {
-		meta["avatar_url"] = u.AvatarURL
-		meta["picture"] = u.AvatarURL
-	}
+	//
+	// Always the same-origin proxy path, never the stored value. Accounts created
+	// by the blog login carry a Gravatar URL in avatar_url (cn.cravatar.com, from
+	// before that path was changed), and handing it back makes the browser fetch
+	// a cross-origin image the service worker then drops — the avatar stays blank
+	// with a CORS error in the console. /api/auth/avatar relays the bytes from
+	// this origin, so the stored value is irrelevant here.
+	meta["avatar_url"] = avatarPath
+	meta["picture"] = avatarPath
 	return supabaseUser{
 		ID:           u.ID,
 		Aud:          "authenticated",

@@ -575,6 +575,27 @@ jobs:
       - name: Stage the pdf.js vendor assets
         run: pnpm --filter @readest/readest-app setup-vendors
 
+      # Cargo unpacks git dependencies into ~/.cargo/git/checkouts, and one of
+      # them (readest/turso) carries a test-snapshot tree whose paths run past
+      # Windows' 260-character MAX_PATH. The checkout fails with "path too long"
+      # before the build even starts, which is what took down every Windows leg.
+      #
+      # Enabling the long-path policy lifts the limit. Set as an environment
+      # variable too, because the registry value only takes effect for processes
+      # that read it at start-up and the MSVC toolchain checks the variable.
+      #
+      # CARGO_HOME is deliberately left alone: moving it would orphan the caches
+      # Swatinem/rust-cache just restored, turning a 5-minute leg into a cold
+      # build that recompiles the whole dependency tree.
+      - name: Allow long paths for cargo (Windows)
+        if: matrix.config.release == 'windows'
+        shell: pwsh
+        run: |
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+          "NUGET_LONG_PATH_AWARE=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $v = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem").LongPathsEnabled
+          "LongPathsEnabled = $v" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
       - name: Build
         env:
           NODE_OPTIONS: --max-old-space-size=8192
