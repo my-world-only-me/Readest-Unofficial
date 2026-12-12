@@ -577,24 +577,32 @@ jobs:
 
       # Cargo unpacks git dependencies into ~/.cargo/git/checkouts, and one of
       # them (readest/turso) carries a test-snapshot tree whose paths run past
-      # Windows' 260-character MAX_PATH. The checkout fails with "path too long"
-      # before the build even starts, which is what took down every Windows leg.
+      # Windows' 260-character MAX_PATH:
       #
-      # Enabling the long-path policy lifts the limit. Set as an environment
-      # variable too, because the registry value only takes effect for processes
-      # that read it at start-up and the MSVC toolchain checks the variable.
+      #   path too long: 'C:/Users/runneradmin/.cargo/git/checkouts/turso-.../
+      #     sqlite/conformance/sqlite-sqltests/snapshot_tests/indexes/snapshots/ind'
       #
-      # CARGO_HOME is deliberately left alone: moving it would orphan the caches
-      # Swatinem/rust-cache just restored, turning a 5-minute leg into a cold
-      # build that recompiles the whole dependency tree.
-      - name: Allow long paths for cargo (Windows)
+      # The system policy alone is not enough — it flips between runs on the same
+      # commit (#24 passed, #25 failed). The fetch itself is `git`, and git has
+      # its own long-path switch that defaults to off: setting core.longpaths is
+      # what actually makes the checkout succeed. CARGO_NET_GIT_FETCH_WITH_CLI
+      # forces cargo to shell out to that git rather than use its built-in
+      # libgit2, which does not read the setting at all.
+      #
+      # All four are set together; each covers a different layer of the same
+      # failure and any one of them missing on its own reproduces the error.
+      - name: Allow long paths (Windows)
         if: matrix.config.release == 'windows'
         shell: pwsh
         run: |
           reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+          git config --global core.longpaths true
+          "CARGO_NET_GIT_FETCH_WITH_CLI=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NUGET_LONG_PATH_AWARE=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $v = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem").LongPathsEnabled
-          "LongPathsEnabled = $v" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          $g = git config --global --get core.longpaths
+          @("LongPathsEnabled = $v", "git core.longpaths = $g") |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       - name: Build
         env:
