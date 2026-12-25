@@ -70,6 +70,9 @@ async function main() {
   // a fork without it never runs the Android legs, so their assets are not part
   // of that fork's contract and must not be reported as missing.
   const android = (process.env['HAS_ANDROID_KEY'] ?? 'true') !== 'false';
+  // Same escape hatch for iOS: this fork ships Windows + Android only, and a
+  // missing IPA must not make every release look incomplete.
+  const ios = (process.env['HAS_IOS'] ?? 'true') !== 'false';
 
   if (!repo) fail('--repo is required (owner/repo)');
   if (!tag) fail('--tag is required');
@@ -81,7 +84,7 @@ async function main() {
     fail('--prefix is required with --mode nightly');
   }
 
-  const expected = expectedAssets({ mode, prefix, android });
+  const expected = expectedAssets({ mode, prefix, android, ios });
   const headers = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'readest-unlocked-assets',

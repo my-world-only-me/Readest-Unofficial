@@ -1098,7 +1098,15 @@ jobs:
   build_ios:
     name: Build ios (arm64)
     needs: [detect, prepare]
-    if: needs.detect.outputs.build == 'true'
+    # Disabled by default. The IPA needs a macOS runner, which on a free plan is
+    # the scarcest thing there is — this leg has sat in the queue for 15 minutes
+    # and been cancelled without a runner ever being assigned. The artifact is
+    # also unsigned, so it cannot be installed without a manual resign.
+    #
+    # Set the BUILD_IOS repository variable to 'true' to bring it back. That one
+    # switch also flips HAS_IOS in the asset check above, so `detect` and the
+    # release contract stay in step.
+    if: needs.detect.outputs.build == 'true' && vars.BUILD_IOS == 'true'
     runs-on: macos-latest
     timeout-minutes: 240
     permissions:
@@ -1443,6 +1451,10 @@ jobs:
           # must not expect Android assets here either. The comparison turns the
           # step output's empty string (secret absent) into a literal 'false'.
           HAS_ANDROID_KEY: ${{ needs.detect.outputs.android == 'true' }}
+          # Same reasoning for iOS: no build_ios leg means no IPA, so the asset
+          # set must not require one. Driven by the same variable that gates the
+          # job, so the two can never disagree.
+          HAS_IOS: ${{ vars.BUILD_IOS == 'true' && 'true' || 'false' }}
         run: |
           node client/recipe/tools/check-release-assets.mjs \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" \

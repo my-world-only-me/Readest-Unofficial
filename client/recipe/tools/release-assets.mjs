@@ -53,7 +53,7 @@ const ANDROID_ABIS = ['arm64-v8a']; // upstream: ['arm64-v8a', 'armeabi-v7a', 'x
  *   their assets would make every run look incomplete and rebuild forever.
  * @returns {Set<string>}
  */
-export function expectedAssets({ mode, prefix, android = true }) {
+export function expectedAssets({ mode, prefix, android = true, ios = true }) {
   const expected = new Set();
   const add = (...names) => names.forEach((name) => expected.add(name));
 
@@ -81,7 +81,15 @@ export function expectedAssets({ mode, prefix, android = true }) {
     }
   }
   // iOS: unsigned on purpose, and not an updater target, so no .sig.
-  add(`${prefix}-ios-arm64.ipa`);
+  //
+  // Off by default in this fork. The IPA needs a macOS runner, macOS runners are
+  // the scarcest resource on a free plan (the leg has sat queued for 15 minutes
+  // and been cancelled without ever starting), and the artifact is unsigned so
+  // it cannot be installed without a manual resign anyway. Restore it together
+  // with `Build ios` in build-unlocked.yml (gated on the BUILD_IOS variable) and
+  // HAS_IOS=true in the detect step — otherwise `detect` reports the release as
+  // permanently incomplete and rebuilds every run.
+  if (ios) add(`${prefix}-ios-arm64.ipa`);
 
   // The release's own documents, written by the pipeline rather than by a leg.
   add('SHA256SUMS', 'unlock.patch', 'BUILD.md');
@@ -103,7 +111,7 @@ export function expectedAssets({ mode, prefix, android = true }) {
 }
 
 /** The contract entries a release does not hold, sorted. */
-export function missingAssets({ mode, prefix, android = true, actual }) {
+export function missingAssets({ mode, prefix, android = true, ios = true, actual }) {
   const present = actual instanceof Set ? actual : new Set(actual);
-  return [...expectedAssets({ mode, prefix, android })].filter((name) => !present.has(name)).sort();
+  return [...expectedAssets({ mode, prefix, android, ios })].filter((name) => !present.has(name)).sort();
 }
