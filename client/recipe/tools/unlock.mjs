@@ -1085,7 +1085,15 @@ function patchPdfjsPostcss(root) {
   const before = original;
   const after = original.replace(/"npx postcss /g, '"pnpm exec postcss ');
   if (after === before) {
-    warn('package.json: no "npx postcss" script found; Windows may fail at setup-vendors');
+    // Upstream (ea9907e3) replaced the whole setup-pdfjs chain with a single
+    // `node scripts/setup-pdfjs.mjs` and dropped postcss-cli. There is no npx
+    // call left to break on Windows, so this patch has nothing to do — say so
+    // quietly rather than warning about a step that no longer exists.
+    if (/"setup-pdfjs"\s*:\s*"node /.test(original)) {
+      log('package.json: upstream runs setup-pdfjs through node; npx postcss patch not needed');
+    } else {
+      warn('package.json: no "npx postcss" script found; Windows may fail at setup-vendors');
+    }
     return;
   }
 
@@ -1474,6 +1482,19 @@ function patchIosPageFlipModel(root) {
   const { text: original, eol } = readText(file);
   if (original.includes(`${MARKER} Split so the type checker`)) {
     log('PageFlipModel.swift: quadrature already split (this recipe’s guard)');
+    return;
+  }
+
+  // Upstream rewrote Page Flip (readest/readest ea9907e3) and deleted the
+  // quadrature table outright — no `quadrature`, no sqrt term anywhere in the
+  // file. That table was the only reason this patch existed: it was the single
+  // 86-column expression the Swift type checker gave up on. Gone is fine, there
+  // is nothing left to work around.
+  //
+  // Only a file that still carries the maths but no longer matches the anchor is
+  // a real breakage — that one keeps failing loudly below.
+  if (!original.includes('quadrature') && !original.includes('sqrt(3')) {
+    log('PageFlipModel.swift: upstream removed the quadrature table; nothing to patch');
     return;
   }
 

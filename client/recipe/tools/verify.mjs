@@ -587,7 +587,14 @@ if (pageFlipSrc === null) {
   const start = text.indexOf('private static let quadrature: [Double]');
   const body = start === -1 ? '' : text.slice(start, text.indexOf('\n  }', start));
   if (start === -1) {
-    fail('PageFlipModel.swift: the quadrature table is gone; update tools/verify.mjs');
+    // Upstream (ea9907e3) dropped the quadrature table entirely; the type-check
+    // hazard this whole check exists for is gone with it. A file that still has
+    // the maths but no table is the real problem, and still fails.
+    if (!text.includes('quadrature') && !text.includes('sqrt(3')) {
+      ok('PageFlipModel.swift: upstream removed the quadrature table; nothing to assert');
+    } else {
+      fail('PageFlipModel.swift: the quadrature table is gone; update tools/verify.mjs');
+    }
   } else {
     if (body.includes('let segment = Double(i / 2) + 0.5')) {
       ok('PageFlipModel.swift: the quadrature segment index is its own statement');
