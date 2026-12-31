@@ -449,6 +449,12 @@ func main() {
 	// is a plan list and you are not signed in yet".
 	r.Get("/api/stripe/plans", proxy.StripePlans)
 
+	// Avatar relay. Anonymous by design: the client renders the avatar with a
+	// bare fetch(url) and no bearer token, so behind RequireAuth this answered
+	// 401 and the profile picture never appeared. The URL carries the Gravatar
+	// md5, which is public by nature — see auth.Handler.Avatar.
+	r.Get("/api/auth/avatar", authH.Avatar)
+
 	// Protected routes (require Bearer JWT)
 	r.Group(func(r chi.Router) {
 		r.Use(func(next http.Handler) http.Handler {
@@ -457,10 +463,6 @@ func main() {
 
 		// Account self-service.
 		r.Get("/api/auth/me", authH.Me)
-		// Gravatar sends no CORS header, so a page that fetches it through the
-		// service worker gets an opaque response and drops the image. Relaying it
-		// from this origin turns the request same-origin.
-		r.Get("/api/auth/avatar", authH.Avatar)
 		r.Post("/api/auth/password", authH.ChangePassword)
 		r.Delete("/api/auth/account", authH.DeleteAccount)
 

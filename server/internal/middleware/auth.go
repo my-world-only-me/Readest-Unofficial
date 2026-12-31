@@ -31,7 +31,7 @@ func RequireAuth(svc *auth.Service, next http.Handler) http.Handler {
 			return
 		}
 		ctx := auth.WithClaims(r.Context(), claims)
-		ctx = context.WithValue(ctx, userKey, claims.Subject)
+		ctx = WithUserID(ctx, claims.Subject)
 		// Record activity so the device list shows when a device was last used.
 		// Without this it would forever show the login time, which is worse than
 		// showing nothing: the number looks authoritative and is wrong.
@@ -59,6 +59,15 @@ func UserID(r *http.Request) string {
 		return v
 	}
 	return ""
+}
+
+// WithUserID stamps the account id into a context the way RequireAuth does.
+//
+// Exported so tests can present a request as an authenticated account without
+// minting a real token; production paths must still go through RequireAuth, which
+// is the only place identity is decided.
+func WithUserID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, userKey, id)
 }
 
 func writeAuthError(w http.ResponseWriter, message string) {

@@ -470,8 +470,8 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 			"user_metadata": map[string]string{
 				"email":      u.Email,
 				"full_name":  fullNameOf(u.Email),
-				"avatar_url": avatarPath,
-				"picture":    avatarPath,
+				"avatar_url": avatarURLFor(u.Email),
+				"picture":    avatarURLFor(u.Email),
 			},
 		},
 		"identities": linked,
@@ -611,15 +611,66 @@ func gravatarURL(email string, size int) string {
 //
 // Cached for a day: a Gravatar changes rarely and this endpoint is hit on every
 // profile render.
-func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
-	claims := ClaimsFrom(r)
-	if claims == nil {
-		writeError(w, http.StatusUnauthorized, codeAuth, "not authenticated")
-		return
+// isMD5Hex reports whether s is exactly 32 lowercase-or-uppercase hex digits.
+//
+// The avatar id is spliced into an upstream URL, so accepting anything else
+// would let a caller redirect the relay wherever it liked.
+func isMD5Hex(s string) bool {
+	if len(s) != 32 {
+		return false
 	}
-	u, err := h.users.GetUserByID(r.Context(), claims.Subject)
-	if err != nil || u == nil {
-		writeError(w, http.StatusNotFound, codeNotFound, "account not found")
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// avatarURLFor builds the same-origin avatar URL for an address.
+//
+// The md5 is exactly what Gravatar is keyed by, so putting it in the query costs
+// nothing in secrecy and lets the endpoint stay anonymous — which the client
+// needs, because it fetches the avatar with a bare fetch() and no bearer token.
+func avatarURLFor(email string) string {
+	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return avatarPath + "?e=" + hex.EncodeToString(sum[:])
+}
+
+func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
+	// Two ways in.
+	//
+	// ?e=<md5 of the address> is anonymous on purpose. This endpoint exists only
+	// to relay a Gravatar — and Gravatar is a public service whose entire lookup
+	// key is that md5. The hash reveals nothing an attacker could not compute
+	// from an address they already have, so requiring a token buys no secrecy
+	// while costing the one thing that matters here: the client fetches this URL
+	// with a bare `fetch(url)` and no Authorization header, so a protected
+	// endpoint just answers 401 and the avatar stays blank.
+	//
+	// A bearer token is still accepted, keeping any older caller working.
+	sumHex := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("e")))
+	if sumHex == "" {
+		claims := ClaimsFrom(r)
+		if claims == nil {
+			writeError(w, http.StatusUnauthorized, codeAuth, "not authenticated")
+			return
+		}
+		u, err := h.users.GetUserByID(r.Context(), claims.Subject)
+		if err != nil || u == nil {
+			writeError(w, http.StatusNotFound, codeNotFound, "account not found")
+			return
+		}
+		digest := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(u.Email))))
+		sumHex = hex.EncodeToString(digest[:])
+	} else if !isMD5Hex(sumHex) {
+		// The value is spliced into an upstream URL, so it must be exactly a
+		// 32-character hex digest — nothing else gets through.
+		writeError(w, http.StatusBadRequest, codeValidation, "invalid avatar id")
 		return
 	}
 
@@ -630,12 +681,11 @@ func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sum := md5.Sum([]byte(strings.ToLower(strings.TrimSpace(u.Email))))
 	base := h.avatarBase
 	if base == "" {
 		base = defaultAvatarBase
 	}
-	upstream := strings.TrimRight(base, "/") + "/avatar/" + hex.EncodeToString(sum[:]) +
+	upstream := strings.TrimRight(base, "/") + "/avatar/" + sumHex +
 		"?s=" + strconv.Itoa(size) + "&d=404"
 
 	client := &http.Client{Timeout: 5 * time.Second}

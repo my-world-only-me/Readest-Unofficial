@@ -84,8 +84,8 @@ func (h *Handler) supabaseUserFor(u *store.UserRow) supabaseUser {
 	// a cross-origin image the service worker then drops — the avatar stays blank
 	// with a CORS error in the console. /api/auth/avatar relays the bytes from
 	// this origin, so the stored value is irrelevant here.
-	meta["avatar_url"] = avatarPath
-	meta["picture"] = avatarPath
+	meta["avatar_url"] = avatarURLFor(u.Email)
+	meta["picture"] = avatarURLFor(u.Email)
 	return supabaseUser{
 		ID:           u.ID,
 		Aud:          "authenticated",

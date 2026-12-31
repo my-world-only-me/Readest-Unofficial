@@ -202,13 +202,33 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	// in BlobGet.
 	writeKey := key
 	if h.opaqueNames && h.aliases != nil {
-		writeKey = h.opaqueKeyFor(key)
-		// Record before answering: a PUT that starts immediately must already be
-		// resolvable, otherwise the follow-up GET races the alias row.
-		if err := h.aliases.SaveStorageAlias(r.Context(), uid, key, writeKey); err != nil {
-			slog.Error("storage: record alias", "user_id", uid, "key", key, "error", err)
-			writeError(w, err)
-			return
+		// Re-upload of a file that is already stored must reuse its existing
+		// object, not mint a fresh name.
+		//
+		// The client re-uploads whenever its local `uploadedAt` marker is stale —
+		// after an account switch, or on any retry. BlobPut's idempotency check
+		// keys off the PUT target, so a new UUID each time means that check never
+		// fires: every retry writes another copy, the old ones are never removed,
+		// and the account's quota fills with duplicates until writes start failing
+		// with QUOTA_EXCEEDED. That is exactly the "starts uploading, then fails"
+		// symptom.
+		//
+		// Reusing the same target also keeps BlobPut's short-circuit working: same
+		// key and same size answers 200 without touching storage.
+		if existing, err := h.aliases.ResolveStorageAlias(r.Context(), uid, key); err == nil && existing != "" {
+			if body.FileSize <= 0 || h.blobHasSize(r, existing, body.FileSize) {
+				writeKey = existing
+			}
+		}
+		if writeKey == key {
+			writeKey = h.opaqueKeyFor(key)
+			// Record before answering: a PUT that starts immediately must already
+			// be resolvable, otherwise the follow-up GET races the alias row.
+			if err := h.aliases.SaveStorageAlias(r.Context(), uid, key, writeKey); err != nil {
+				slog.Error("storage: record alias", "user_id", uid, "key", key, "error", err)
+				writeError(w, err)
+				return
+			}
 		}
 	}
 
