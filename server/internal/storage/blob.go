@@ -117,18 +117,28 @@ func (h *StorageHandler) BlobPut(w http.ResponseWriter, r *http.Request) {
 			// 409 rather than 200: the client should stop treating this book as
 			// newly uploaded, and silently answering OK is what let duplicates
 			// accumulate in the first place.
-			if err := h.fs.Delete(r.Context(), key); err != nil {
-				logf("remove duplicate upload %s failed: %v", key, err)
+			//
+			// One exception: when `existing` no longer holds bytes (its object was
+			// deleted while the fingerprint row survived), the row is stale and
+			// honouring it would refuse every later upload of these bytes forever.
+			// Drop the row and keep the fresh write instead.
+			if h.blobExists(r, existing) {
+				if err := h.fs.Delete(r.Context(), key); err != nil {
+					logf("remove duplicate upload %s failed: %v", key, err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error":     "this book is already stored",
+					"code":      "DUPLICATE",
+					"file_key":  existing,
+					"book_hash": bookHashOf(existing),
+				})
+				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error":     "this book is already stored",
-				"code":      "DUPLICATE",
-				"file_key":  existing,
-				"book_hash": bookHashOf(existing),
-			})
-			return
+			if err := h.fingerprints.DeleteBookFingerprint(r.Context(), uid, existing); err != nil {
+				logf("drop stale fingerprint %s failed: %v", existing, err)
+			}
 		}
 		h.RecordBookFingerprint(r.Context(), uid, key, sum)
 	}
@@ -174,14 +184,38 @@ func bookUploadHash(uid, key string) (string, bool) {
 		return "", false
 	}
 	hash, name := parts[3], parts[4]
-	switch name {
-	case "cover.png", "config.json", "nav.json":
-		return "", false
-	}
-	if strings.HasPrefix(name, "search.db") {
+	if nonBookFilename(name) {
 		return "", false
 	}
 	return hash, true
+}
+
+// nonBookFilename reports whether a file under Books/<hash>/ is a cover or
+// sidecar rather than the book's own bytes.
+//
+// The literal names are how those files arrive when opaque names are off. With
+// STORAGE_UUID_NAMES on, the readable name is replaced by a random one on the
+// way to storage (cover.png -> <uuid>.png, search.db -> <uuid>.db), so the same
+// files must also be recognised by extension: covers are images, sidecars are
+// JSON or the SQLite search index, and no book format is any of those.
+func nonBookFilename(name string) bool {
+	switch name {
+	case "cover.png", "config.json", "nav.json":
+		return true
+	}
+	if strings.HasPrefix(name, "search.db") {
+		return true
+	}
+	ext := ""
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		ext = strings.ToLower(name[i:])
+	}
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp", ".svg",
+		".json", ".db", ".wal", ".shm":
+		return true
+	}
+	return false
 }
 
 // isBookBytes reports whether key carries a book's own bytes (not a cover,

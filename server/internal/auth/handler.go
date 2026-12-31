@@ -641,6 +641,17 @@ func avatarURLFor(email string) string {
 	return avatarPath + "?e=" + hex.EncodeToString(sum[:])
 }
 
+// placeholderAvatar is a neutral silhouette served when an anonymous request
+// names no account (no ?e=): the picture frame renders instead of staying
+// permanently blank.
+var placeholderAvatar = []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect width="256" height="256" fill="#e2e8f0"/><circle cx="128" cy="96" r="48" fill="#94a3b8"/><path d="M128 160c-52 0-96 32-96 72 0 8 6 12 14 12h164c8 0 14-4 14-12 0-40-44-72-96-72z" fill="#94a3b8"/></svg>`)
+
+func (h *Handler) servePlaceholderAvatar(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(placeholderAvatar)
+}
+
 func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
 	// Two ways in.
 	//
@@ -657,7 +668,10 @@ func (h *Handler) Avatar(w http.ResponseWriter, r *http.Request) {
 	if sumHex == "" {
 		claims := ClaimsFrom(r)
 		if claims == nil {
-			writeError(w, http.StatusUnauthorized, codeAuth, "not authenticated")
+			// An older client caches avatar_url as a bare path (no ?e=) and
+			// fetches it without a bearer token. 401 would keep its avatar blank
+			// until the user object refreshes; a placeholder renders in its place.
+			h.servePlaceholderAvatar(w)
 			return
 		}
 		u, err := h.users.GetUserByID(r.Context(), claims.Subject)

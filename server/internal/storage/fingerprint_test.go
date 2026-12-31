@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +96,18 @@ func TestIsBookBytes(t *testing.T) {
 		uid + "/Readest/Books/h1/config.json": false,
 		uid + "/Readest/Books/h1/nav.json":    false,
 		uid + "/Readest/Books/h1/search.db":   false,
+		// With STORAGE_UUID_NAMES on, the readable filename is replaced by a random
+		// one on the way to storage, so a cover lands as <uuid>.png and a search
+		// index as <uuid>.db. Those must still be excluded, or a cover re-upload is
+		// refused as a duplicate book.
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.png":  false,
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.jpg":  false,
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.webp": false,
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.json": false,
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.db":   false,
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.wal":  false,
+		// The book itself keeps its extension through the opaque rename.
+		uid + "/Readest/Books/h1/4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.epub": true,
 		// Ownership is checked by validUserKey before this runs; isBookBytes only
 		// looks at the path shape, so a foreign uid still reads as book-shaped.
 		"other/Readest/Books/h1/x.epub":        true,
@@ -148,4 +162,100 @@ func TestDuplicateLookupWithoutStoreIsSafe(t *testing.T) {
 		t.Fatal("no store must mean no duplicate")
 	}
 	h.RecordBookFingerprint(context.Background(), "u_a", "u_a/Readest/Books/h/x.epub", "abc")
+}
+
+// fingerprintOf digests data exactly the way the upload path does.
+func fingerprintOf(data string) string {
+	fp := newFingerprintReader(strings.NewReader(data))
+	_, _ = io.ReadAll(fp)
+	return fp.Sum()
+}
+
+// TestBlobPutOpaqueCoverIsNotRefused is the regression test for the still
+// failing re-upload. With STORAGE_UUID_NAMES on the cover lands under an opaque
+// name (<uuid>.png) and was fingerprinted as book bytes; re-uploading it after
+// an account switch minted a fresh key and the duplicate check answered 409.
+// Covers must be stored without being treated as book bytes at all.
+func TestBlobPutOpaqueCoverIsNotRefused(t *testing.T) {
+	h, svc, tok := newURLHandler(t, "")
+	store := newFakeFingerprints()
+	h.AttachFingerprintStore(store)
+
+	const body = "cover bytes"
+	put := func(name string) *httptest.ResponseRecorder {
+		key := "owner/Readest/Books/h1/" + name
+		req := authed("PUT", "/api/storage/blob/"+key, []byte(body), tok)
+		req.ContentLength = int64(len(body))
+		rec := httptest.NewRecorder()
+		wrapH(svc, h.BlobPut).ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := put("4d3d8e9f3c2a4b1c6f5d8e9a0b1c2d3e.png"); rec.Code != http.StatusOK {
+		t.Fatalf("cover upload got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Same bytes under a fresh key must stay 200, not trip the duplicate check.
+	if rec := put("5e4f9ab3c2d4b1c6f5d8e9a0b1c2d3e4f.png"); rec.Code != http.StatusOK {
+		t.Fatalf("cover re-upload got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(store.rows) != 0 {
+		t.Fatalf("cover uploads recorded %d fingerprints", len(store.rows))
+	}
+}
+
+// TestBlobPutForgetsStaleFingerprint: a fingerprint row whose object is gone
+// must not refuse later uploads of the same bytes forever. The row is dropped
+// and the fresh write stands.
+func TestBlobPutForgetsStaleFingerprint(t *testing.T) {
+	h, svc, tok := newURLHandler(t, "")
+	store := newFakeFingerprints()
+	h.AttachFingerprintStore(store)
+	ctx := context.Background()
+
+	const body = "book bytes"
+	const staleKey = "owner/Readest/Books/k1/old.epub"
+	// The object that recorded this fingerprint is gone; only the row remains.
+	if err := store.SaveBookFingerprint(ctx, "owner", staleKey, fingerprintOf(body)); err != nil {
+		t.Fatal(err)
+	}
+
+	key := "owner/Readest/Books/k2/new.epub"
+	req := authed("PUT", "/api/storage/blob/"+key, []byte(body), tok)
+	req.ContentLength = int64(len(body))
+	rec := httptest.NewRecorder()
+	wrapH(svc, h.BlobPut).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-upload after object deletion got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := h.LookupBookFingerprint(ctx, "owner", fingerprintOf(body)); got != key {
+		t.Fatalf("fingerprint points at %q, want the fresh key %q", got, key)
+	}
+}
+
+// TestBlobPutRealDuplicateStaysConflict: when the recorded object really
+// exists, the duplicate check must keep answering 409 — that is the behaviour
+// that kept duplicates from accumulating in the first place.
+func TestBlobPutRealDuplicateStaysConflict(t *testing.T) {
+	h, svc, tok := newURLHandler(t, "")
+	store := newFakeFingerprints()
+	h.AttachFingerprintStore(store)
+	ctx := context.Background()
+
+	const body = "duplicate book bytes"
+	const first = "owner/Readest/Books/k1/first.epub"
+	if err := h.fs.Put(ctx, first, strings.NewReader(body), int64(len(body))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveBookFingerprint(ctx, "owner", first, fingerprintOf(body)); err != nil {
+		t.Fatal(err)
+	}
+
+	key := "owner/Readest/Books/k2/second.epub"
+	req := authed("PUT", "/api/storage/blob/"+key, []byte(body), tok)
+	req.ContentLength = int64(len(body))
+	rec := httptest.NewRecorder()
+	wrapH(svc, h.BlobPut).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("real duplicate got %d, want 409: %s", rec.Code, rec.Body.String())
+	}
 }

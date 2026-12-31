@@ -656,6 +656,14 @@ func (h *StorageHandler) deleteObject(ctx context.Context, uid, key string) erro
 			slog.Warn("storage: drop alias", "user_id", uid, "key", key, "error", err)
 		}
 	}
+	// The fingerprint row must go with the object it describes (it is recorded
+	// under the physical key). A stale row would otherwise refuse re-uploading
+	// the same bytes as a duplicate once the alias is recreated.
+	if h.fingerprints != nil {
+		if err := h.fingerprints.DeleteBookFingerprint(ctx, uid, stored); err != nil {
+			slog.Warn("storage: drop fingerprint", "user_id", uid, "key", stored, "error", err)
+		}
+	}
 	return nil
 }
 
